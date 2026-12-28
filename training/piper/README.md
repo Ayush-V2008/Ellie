@@ -192,6 +192,36 @@ $env:PYTHONIOENCODING="utf-8"
 - Keep XTTS/Ellie stopped while training so the 4 GB GPU stays free
   (~145 MiB desktop baseline; training peaks at ~3.1 GiB).
 
+## Watchdog and the 2026-12-28 kill (current state)
+
+- Training was first launched 14:45, reached epoch 49 (`version_2`, 50 epochs, best
+  `val_mel=0.3895` at epoch 33), and was manually killed in Task Manager at 15:35:50
+  (mistaken for Ellie). `version_2/checkpoints/last.ckpt` is incomplete (full size,
+  missing zip EOCD, tail zeros) and was quarantined next to the checkpoint as
+  `last.ckpt.corrupt-20261228-153550`. All five top-k checkpoints load cleanly; the
+  latest, `epoch=45-val_mel=0.3917.ckpt` (epoch 45, global_step 4048, 2 optimizer
+  states, no nonfinite tensors), is the resume point.
+- Resumed 15:51:12 into `version_3` (warmstart is skipped on resume by Piper itself).
+  `train_stdout.log` / `train_stderr.log` are the current run; run 1 is archived as
+  `train_run1_*.log`. Epochs 46-50 completed by 15:58; `version_3/checkpoints/last.ckpt`
+  is valid. Best in the resumed run so far: `val_mel=0.3872` at epoch 48 (0-based).
+- `.venv_piper\Scripts\python.exe` is still used: copying the venv launcher to
+  `training/piper/python_ellie_training.exe` breaks the venv ("failed to locate
+  pyvenv.cfg", exit 106; even with a pyvenv bridge, torch is missing and it spawns
+  base `python.exe`). Fallback: the training console is titled
+  **ELLIE TRAINING DO NOT KILL** (wrapper `.cmd` + `SetConsoleTitleW` in
+  `train_ellie.py`), and `train_ellie.py` writes `training/piper/run/train_pid.txt`.
+- `training/piper/watchdog.py` (launched detached via WMI, `.venv` Python): every 60 s
+  appends one line to `training/piper/run/watchdog.log` (alive, PID, completed epoch
+  from `Epoch N: 100%` in `train_stdout.log`, newest top-k `val_mel`, GPU util/mem,
+  `last.ckpt` mtime/age, log age, restarts, status). On exit with completed < 500 it
+  logs the exit code to `train_exitcode.txt` + `watchdog.log` and auto-resumes (max 3)
+  from the newest valid `last.ckpt` (zip-validated), falling back to the newest valid
+  top-k if `last.ckpt` is incomplete. A stale log while the PID is alive is logged as
+  `STALE` only. It never kills a process and never starts Ellie/XTTS.
+- Epoch-27 ONNX export (from `version_2/.../epoch=27-val_mel=0.3898.ckpt`):
+  `training/piper/run/exports/epoch27_ckpt/` (ONNX, config, `line_1..3.wav`, report).
+
 ## Files
 
 - `training/piper/preprocess.py` — cache + verification

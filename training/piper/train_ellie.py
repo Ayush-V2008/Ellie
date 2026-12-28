@@ -218,7 +218,34 @@ def _default_callbacks() -> list:
     return callbacks
 
 
+def _mark_process() -> None:
+    """Make the training process unmistakable on Windows.
+
+    Sets the console title (visible in the taskbar / Task Manager -> Apps) and
+    records this process id in training/piper/run/train_pid.txt for watchdog.py.
+    Override the pid-file location with ELLIE_TRAIN_PID_FILE.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleTitleW("ELLIE TRAINING DO NOT KILL")
+        except Exception:  # noqa: BLE001 - title is best-effort only
+            pass
+    try:
+        pid_file = Path(
+            os.environ.get("ELLIE_TRAIN_PID_FILE", str(_ROOT / "training" / "piper" / "run" / "train_pid.txt"))
+        )
+        pid_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = pid_file.with_suffix(".txt.tmp")
+        tmp.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        os.replace(tmp, pid_file)
+    except OSError:
+        pass
+
+
 def main() -> None:
+    _mark_process()
     piper_train._default_callbacks = _default_callbacks
     piper_train.main()
 

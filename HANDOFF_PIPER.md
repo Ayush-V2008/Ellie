@@ -1,8 +1,18 @@
 # Ellie — Piper Voice Fine-Tune Handoff (Phase 2)
 
-**Status: setup + preprocessing + smoke test + milestone/export tooling complete and verified. Full training has NOT been started — do not launch it until instructed.**
+**Status (2026-12-28 16:00): full 500-epoch fine-tune is RUNNING again from the epoch 45 top-k checkpoint (`version_3`, epoch 51 complete, best val_mel 0.3872 at epoch 48/0-based).** The first launch (`version_2`, 50 epochs) was ended at 15:35:50 by a manual Task Manager kill (mistaken for Ellie), mid-write of `last.ckpt`; the epoch 51 milestone was almost reached. It is now supervised by `training/piper/watchdog.py` (auto-resume max 3 restarts) in a console titled **ELLIE TRAINING DO NOT KILL**. Do not click "End task" on python without checking `training/piper/run/train_pid.txt` / the console title.
 
 For full details see `training/piper/README.md`. This file is the quick resume/handoff sheet.
+
+## Kill incident + watchdog (2026-12-28)
+
+- Culprit: the user manually killed python in Task Manager thinking it was Ellie. No arbitration bug; `tts.py`/`model_control.py` unchanged.
+- `version_2/checkpoints/last.ckpt` was left incomplete (full 845,890,896 bytes but no zip EOCD, tail zeros -> `BadZipFile`). Quarantined as `last.ckpt.corrupt-20261228-153550`. All 5 top-k checkpoints load (`epoch=45-val_mel=0.3917.ckpt` is the latest valid; epoch=45/global_step=4048, 784 tensors, 2 optimizer states, no nonfinite).
+- Resumed from `version_2/checkpoints/epoch=45-val_mel=0.3917.ckpt` (not warmstart; Piper skips warmstart on resume). New run is `lightning_logs/version_3/`; epochs 46-50 completed in the first 7 min, `version_3/checkpoints/last.ckpt` (15:58:03) is structurally valid. Old run logs archived as `train_run1_stdout.log` / `train_run1_stderr.log`.
+- XTTS worker (PIDs 3352/13172) was stopped at 15:50 to free the 2.1 GB VRAM it held while Ellie was open; Ellie's pythonw stayed alive (Edge TTS fallback). GPU baseline back to ~103 MiB, training uses ~3.4 GiB / 4096 MiB.
+- Copying the venv launcher to `training/piper/python_ellie_training.exe` does not work (fails "failed to locate pyvenv.cfg", exit 106; even with a pyvenv bridge torch is missing and it spawns base `python.exe` as a child), so the copy was removed. Fallback in use: real `.venv_piper\Scripts\python.exe` + console title **ELLIE TRAINING DO NOT KILL** (set by `training/piper/run/training_run_cmd.cmd` and `SetConsoleTitleW` in `train_ellie.py`).
+- Epoch-27 export (before resume): `training/piper/run/exports/epoch27_ckpt/` — `ellie-epoch0027.onnx` (from `epoch=27-val_mel=0.3898.ckpt`), `.onnx.json`, `line_1..3.wav` (3.16 / 2.72 / 3.75 s), `report.json`.
+- Watchdog: `.venv\Scripts\python.exe -u training\piper\watchdog.py --start --initial-ckpt <ckpt> --interval 60 --max-restarts 3 --max-epochs 500` (launched detached via WMI `Win32_Process.Create`). It only monitors/relaunches training; it never kills anything and never starts Ellie/XTTS. Log: `training/piper/run/watchdog.log` (one sample line per 60 s: alive, PID, epoch, val_mel, GPU util/mem, last.ckpt time/age, log age, restarts, status). PID dead + completed < 500 -> auto-resume from newest valid `last.ckpt` (zip-validated; falls back to newest valid top-k if incomplete), up to 3 restarts; exit code goes to `train_exitcode.txt` + `watchdog.log`. Log stale >300 s while PID alive -> `status=STALE`, no kill. Best-effort pieces: epoch is parsed from `Epoch N: 100%` in `train_stdout.log`; `val_mel` shown is the newest top-k filename (watchdog) / TB scalar (reports). Note the watchdog instance launched at 15:51:12 runs the pre-fix script, so its sample lines have the timestamp twice and report the venv launcher PID (20532, parent of the real training PID 17592); `watchdog.py` on disk is fixed for future restarts/launches.
 
 ## What exists now
 

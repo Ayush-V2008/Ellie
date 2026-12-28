@@ -33,7 +33,13 @@ lightning_logs/
 training/piper/run/cache/
 training/piper/run/lightning_logs/
 training/piper/run/milestones/
+training/piper/run/exports/
+training/piper/run/*.log
 training/piper/run/*_stdout.log
 training/piper/run/*_stderr.log
 training/piper/run/*_gpu.csv
+training/piper/run/train_pid.txt
+training/piper/run/train_exitcode.txt
+training/piper/run/watchdog_pid.txt
+training/piper/run/training_run_cmd.cmd
 training/piper/base/download_*.log
