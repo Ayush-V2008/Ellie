@@ -1,0 +1,1 @@
+0184.wav | attempts=3 | reason=wer | best_wer=0.273 | text=Which witch wished to watch the quick wren catch a worm? | transcript=which which wish to watch the quick rend catch a worm.

@@ -1,0 +1,82 @@
+{
+  "label": "H1",
+  "target_file": "voice_samples/grid/H1.wav",
+  "seed": 20261227,
+  "model": {
+    "name": "tts_models/multilingual/multi-dataset/xtts_v2",
+    "repo_id": "tts-hub/XTTS-v2",
+    "class": "Coqui XTTS v2",
+    "coqui_tts_version": "0.29.0",
+    "torch_version": "2.8.0+cu128",
+    "torchaudio_version": "2.8.0+cu128",
+    "transformers_version": "5.27.1",
+    "cuda_version": "12.8",
+    "python_version": "3.13.9",
+    "device": "cuda",
+    "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "eval_mode": true,
+    "inference_mode": true
+  },
+  "text": "That boss fight took you nine tries. Nine.",
+  "language": "en",
+  "references": {
+    "order": ["004", "022", "010", "013", "018"],
+    "files": [
+      "voice_samples/clone_refs/ref_004.wav",
+      "voice_samples/clone_refs/ref_022.wav",
+      "voice_samples/clone_refs/ref_010.wav",
+      "voice_samples/clone_refs/ref_013.wav",
+      "voice_samples/clone_refs/ref_018.wav"
+    ],
+    "source_samples": [
+      "voice_samples/batch1/004.wav",
+      "voice_samples/batch1/022.wav",
+      "voice_samples/batch1/010.wav",
+      "voice_samples/batch1/013.wav",
+      "voice_samples/batch1/018.wav"
+    ],
+    "durations_seconds": [4.88, 4.38, 2.32, 3.10, 2.84],
+    "total_duration_seconds": 17.52,
+    "preprocessing": "Trimmed to first/last sample with amplitude >= 0.008 plus 80 ms pad; peak-normalized to 0.89; 24 kHz mono 16-bit PCM",
+    "conditioning": {
+      "computed_once_for_all_variants": true,
+      "max_ref_length": 30,
+      "gpt_cond_len": 6,
+      "gpt_cond_chunk_len": 6,
+      "sound_norm_refs": false,
+      "gpt_cond_latent_shape": [1, 32, 1024],
+      "speaker_embedding_shape": [1, 512, 1]
+    }
+  },
+  "inference": {
+    "temperature": 0.55,
+    "length_penalty": 1.0,
+    "repetition_penalty": 10.0,
+    "top_k": 50,
+    "top_p": 0.85,
+    "speed": 1.0,
+    "enable_text_splitting": false,
+    "do_sample": true,
+    "num_beams": 1,
+    "torch_manual_seed": 20261227,
+    "torch_cuda_manual_seed_all": 20261227,
+    "seed_set_immediately_before_generation": true
+  },
+  "output": {
+    "sample_rate": 24000,
+    "channels": 1,
+    "subtype": "PCM_16",
+    "frames": 91392,
+    "audio_seconds": 3.808,
+    "size_bytes": 182828,
+    "sha256": "10a5e59a829799d52bdeb0c1ac7792f4341cc96e7a47d3157694b447973129c5"
+  },
+  "run_metrics": {
+    "model_load_seconds": 22.89,
+    "conditioning_seconds": 0.76,
+    "generation_seconds": 2.82,
+    "vram_peak_allocated_mib": 1874.8,
+    "vram_peak_reserved_mib": 2042.0
+  },
+  "source_report": "voice_samples/grid/grid2_report.json"
+}
