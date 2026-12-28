@@ -1,0 +1,67 @@
+{
+  "model": "tts_models/multilingual/multi-dataset/xtts_v2",
+  "requested_device": "cuda",
+  "torch": "2.8.0+cu128",
+  "cuda_available": true,
+  "references": [
+    "ref_004.wav",
+    "ref_022.wav",
+    "ref_010.wav",
+    "ref_013.wav",
+    "ref_018.wav"
+  ],
+  "lines": [
+    {
+      "index": 1,
+      "text": "Good morning. You slept late again, did you not?",
+      "file": "clone_test_1.wav",
+      "status": "ok",
+      "seconds": 3.22,
+      "audio_seconds": 3.1,
+      "vram_peak_allocated_mib": 1859.5,
+      "vram_peak_reserved_mib": 1954.0,
+      "vram_allocated_after_mib": 1792.9
+    },
+    {
+      "index": 2,
+      "text": "That boss fight took you nine tries. Nine.",
+      "file": "clone_test_2.wav",
+      "status": "ok",
+      "seconds": 2.37,
+      "audio_seconds": 4.03,
+      "vram_peak_allocated_mib": 1867.9,
+      "vram_peak_reserved_mib": 1984.0,
+      "vram_allocated_after_mib": 1792.9
+    },
+    {
+      "index": 3,
+      "text": "Fine, five more minutes. Then I am opening your books myself.",
+      "file": "clone_test_3.wav",
+      "status": "ok",
+      "seconds": 3.07,
+      "audio_seconds": 4.78,
+      "vram_peak_allocated_mib": 1881.1,
+      "vram_peak_reserved_mib": 2006.0,
+      "vram_allocated_after_mib": 1792.9
+    }
+  ],
+  "errors": [],
+  "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "vram_total_mib": 4095.5,
+  "vram_free_before_mib": 3299.7,
+  "model_load_seconds": 777.47,
+  "conditioning_seconds": 4.67,
+  "gpt_cond_latent_shape": [
+    1,
+    32,
+    1024
+  ],
+  "speaker_embedding_shape": [
+    1,
+    512,
+    1
+  ],
+  "vram_peak_allocated_mib": 1881.1,
+  "vram_peak_reserved_mib": 2006.0,
+  "status": "ok"
+}

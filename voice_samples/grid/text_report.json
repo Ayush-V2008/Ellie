@@ -1,0 +1,54 @@
+{
+  "model": "tts_models/multilingual/multi-dataset/xtts_v2",
+  "refs": [
+    "ref_004.wav",
+    "ref_022.wav",
+    "ref_010.wav",
+    "ref_013.wav",
+    "ref_018.wav"
+  ],
+  "temperature": 0.55,
+  "seed": 20261227,
+  "variants": [
+    {
+      "name": "text1",
+      "file": "text1.wav",
+      "text": "That boss fight took you nine tries. Nine.",
+      "temperature": 0.55,
+      "seed": 20261227,
+      "status": "ok",
+      "seconds": 1.51,
+      "audio_seconds": 3.81,
+      "vram_peak_allocated_mib": 1874.8,
+      "vram_peak_reserved_mib": 1962.0
+    },
+    {
+      "name": "text2",
+      "file": "text2.wav",
+      "text": "That boss fight... took you NINE tries. Nine!",
+      "temperature": 0.55,
+      "seed": 20261227,
+      "status": "ok",
+      "seconds": 1.42,
+      "audio_seconds": 4.13,
+      "vram_peak_allocated_mib": 1869.2,
+      "vram_peak_reserved_mib": 1994.0
+    },
+    {
+      "name": "text3",
+      "file": "text3.wav",
+      "text": "Seriously? Nine tries? That boss fight took you nine tries!",
+      "temperature": 0.55,
+      "seed": 20261227,
+      "status": "ok",
+      "seconds": 1.93,
+      "audio_seconds": 5.29,
+      "vram_peak_allocated_mib": 1889.8,
+      "vram_peak_reserved_mib": 2016.0
+    }
+  ],
+  "errors": [],
+  "model_load_seconds": 9.47,
+  "conditioning_seconds": 0.53,
+  "status": "ok"
+}

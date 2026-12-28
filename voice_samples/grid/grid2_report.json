@@ -1,0 +1,88 @@
+{
+  "model": "tts_models/multilingual/multi-dataset/xtts_v2",
+  "text": "That boss fight took you nine tries. Nine.",
+  "refs": [
+    "ref_004.wav",
+    "ref_022.wav",
+    "ref_010.wav",
+    "ref_013.wav",
+    "ref_018.wav"
+  ],
+  "variants": [
+    {
+      "variant": "F",
+      "file": "F.wav",
+      "temperature": 0.45,
+      "seed": 1236,
+      "refs": [
+        "ref_004.wav",
+        "ref_022.wav",
+        "ref_010.wav",
+        "ref_013.wav",
+        "ref_018.wav"
+      ],
+      "status": "ok",
+      "seconds": 3.23,
+      "audio_seconds": 5.01,
+      "vram_peak_allocated_mib": 1885.1,
+      "vram_peak_reserved_mib": 2010.0
+    },
+    {
+      "variant": "G",
+      "file": "G.wav",
+      "temperature": 0.35,
+      "seed": 1236,
+      "refs": [
+        "ref_004.wav",
+        "ref_022.wav",
+        "ref_010.wav",
+        "ref_013.wav",
+        "ref_018.wav"
+      ],
+      "status": "ok",
+      "seconds": 2.69,
+      "audio_seconds": 4.17,
+      "vram_peak_allocated_mib": 1869.9,
+      "vram_peak_reserved_mib": 2042.0
+    },
+    {
+      "variant": "H1",
+      "file": "H1.wav",
+      "temperature": 0.55,
+      "seed": 20261227,
+      "refs": [
+        "ref_004.wav",
+        "ref_022.wav",
+        "ref_010.wav",
+        "ref_013.wav",
+        "ref_018.wav"
+      ],
+      "status": "ok",
+      "seconds": 2.82,
+      "audio_seconds": 3.81,
+      "vram_peak_allocated_mib": 1874.8,
+      "vram_peak_reserved_mib": 2042.0
+    },
+    {
+      "variant": "H2",
+      "file": "H2.wav",
+      "temperature": 0.55,
+      "seed": 20261228,
+      "refs": [
+        "ref_004.wav",
+        "ref_022.wav",
+        "ref_010.wav",
+        "ref_013.wav",
+        "ref_018.wav"
+      ],
+      "status": "ok",
+      "seconds": 2.81,
+      "audio_seconds": 4.09,
+      "vram_peak_allocated_mib": 1868.4,
+      "vram_peak_reserved_mib": 2042.0
+    }
+  ],
+  "model_load_seconds": 22.89,
+  "conditioning_seconds": 0.76,
+  "status": "ok"
+}

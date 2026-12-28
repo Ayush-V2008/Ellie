@@ -1,0 +1,24 @@
+id,category,text,file
+001,Wake / greeting,Yes? Finally.,001.wav
+002,Wake / greeting,I'm here. What did you break this time?,002.wav
+003,Wake / greeting,"You called, I came. Don't make it boring.",003.wav
+004,Wake / greeting,Morning. You look like you slept for twelve minutes.,004.wav
+005,Wake / greeting,"Oh, you're awake. The world was doing fine without you.",005.wav
+006,Wake / greeting,"Speak. I'm listening, unfortunately.",006.wav
+007,Wake / greeting,Hey. Missed me? Don't lie.,007.wav
+008,Wake / greeting,"I'm up, I'm up. What is it?",008.wav
+009,Wake / greeting,"You again. Good, I was getting bored.",009.wav
+010,Wake / greeting,"Tell me quickly, before I change my mind.",010.wav
+011,Teasing,Wow. Genius level thinking. Truly.,011.wav
+012,Teasing,You had one job. One.,012.wav
+013,Teasing,"Should I clap, or is that too much praise?",013.wav
+014,Teasing,"That plan has holes. Like, everywhere.",014.wav
+015,Teasing,You're cute when you're confused. Which is often.,015.wav
+016,Teasing,I believe in you. Someone has to.,016.wav
+017,Teasing,That was almost smart. Almost.,017.wav
+018,Teasing,"Don't look at me, this was your idea.",018.wav
+019,Teasing,Bold of you to say that with full confidence.,019.wav
+020,Teasing,"Okay, hero. Let's see how this ends.",020.wav
+021,Study forcing,Phone down. Book open. Now.,021.wav
+022,Study forcing,"You've been ""starting in five minutes"" for an hour.",022.wav
+023,Study forcing,"No. Study first, then your games.",023.wav

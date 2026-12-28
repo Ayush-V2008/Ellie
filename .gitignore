@@ -15,6 +15,7 @@ models/
 .pytest_cache/
 *.tmp
 *.log
+logs/
 
 # Dataset generation scratch directories
 _raw/
