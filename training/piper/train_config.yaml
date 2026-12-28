@@ -1,0 +1,41 @@
+# Ellie Piper medium fine-tune from en_US-lessac-medium (RTX 3050 Laptop, 4 GB).
+# Full run (not started yet). Run from the repo root:
+#   .venv_piper\Scripts\python.exe training/piper/train_ellie.py fit --config training/piper/train_config.yaml
+# Resume after an interruption (last.ckpt is written every 5 epochs; keep the same max_epochs so LR matches):
+#   .venv_piper\Scripts\python.exe training/piper/train_ellie.py fit --config training/piper/train_config.yaml --ckpt_path <last.ckpt>
+seed_everything: 20261227
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed      # batch 8 fp32 hit 3931/4096 MiB; bf16 batch 6 peaked at 3019 MiB
+  max_epochs: 500            # fine-tune from lessac epoch 2164 (not scratch); LR gamma=0.05^(1/500)
+  limit_train_batches: 1.0
+  limit_val_batches: 1.0
+  num_sanity_val_steps: 0
+  check_val_every_n_epoch: 1
+  log_every_n_steps: 10
+  default_root_dir: training/piper/run
+  enable_checkpointing: true
+  enable_model_summary: false
+  enable_progress_bar: true
+
+model:
+  sample_rate: 22050
+  num_speakers: 1
+  warmstart_ckpt: training/piper/base/en_US-lessac-medium.warmstart.ckpt
+  mos_metric: none           # no torch.hub UTMOS download; val_mel/val_vocoder_mel only
+
+data:
+  voice_name: ellie
+  csv_path: training/dataset/metadata.csv
+  audio_dir: training/dataset/wavs
+  cache_dir: training/piper/run/cache
+  config_path: training/piper/run/ellie-medium.json
+  espeak_voice: en-us
+  batch_size: 6
+  validation_split: 0.1
+  num_test_examples: 5
+  num_workers: 0
+  length_bucketing: true
+  bucket_multiplier: 32

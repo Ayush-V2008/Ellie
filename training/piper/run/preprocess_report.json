@@ -1,0 +1,120 @@
+{
+  "dataset": {
+    "csv": "training\\dataset\\metadata.csv",
+    "audio_dir": "training\\dataset\\wavs",
+    "rows": 299,
+    "missing_wavs": [],
+    "seconds_total": 1224.693,
+    "seconds_min": 2.4,
+    "seconds_median": 4.034,
+    "seconds_max": 6.46,
+    "phoneme_chars_total": 19615,
+    "phoneme_ids_total": 40137,
+    "unique_phoneme_ids_used": 55,
+    "max_phoneme_id_used": 144,
+    "spec_shape_sample": [
+      513,
+      341
+    ]
+  },
+  "cache": {
+    "dir": "training\\piper\\run\\cache",
+    "counts": {
+      ".txt": 598,
+      ".phonemes.txt": 299,
+      ".phonemes.pt": 299,
+      ".audio.pt": 299,
+      ".spec.pt": 299
+    },
+    "seconds": 0.9
+  },
+  "config": {
+    "path": "training\\piper\\run\\ellie-medium.json",
+    "phoneme_map_entries": 166,
+    "base_phoneme_map_entries": 154,
+    "phoneme_map_matches_base": false,
+    "phoneme_map_superset_of_base": true,
+    "phoneme_map_matches_default": true,
+    "phoneme_map_symbols_added_vs_base": [
+      "X",
+      "aɪ",
+      "aʊ",
+      "eɪ",
+      "g",
+      "oʊ",
+      "ɔɪ",
+      "ɝ",
+      "ʦ",
+      "ʷ",
+      "̊",
+      "̝"
+    ],
+    "phoneme_map_added_symbols_used_in_dataset": [],
+    "phoneme_counts_entries": 52,
+    "espeak": {
+      "voice": "en-us"
+    },
+    "sample_rate": 22050,
+    "inference": {
+      "noise_scale": 0.667,
+      "length_scale": 1.0,
+      "noise_w": 0.8
+    },
+    "piper_version": "1.5.0"
+  },
+  "split": {
+    "seed": 20261227,
+    "validation_split": 0.1,
+    "num_test_examples": 5,
+    "train": 265,
+    "val": 29,
+    "test": 5,
+    "manifest": "training\\piper\\run\\split_seed20261227.json"
+  },
+  "problems": [],
+  "samples": [
+    {
+      "row": 1,
+      "wav": "0001.wav",
+      "cache_id": "1_You have been staring at that same line for ten ",
+      "seconds": 3.965,
+      "phonemes": "juː hɐvbɪn stˈɛɹɪŋ æt ðæt sˈeɪm lˈaɪn fɔːɹ tˈɛn mˈɪnɪts, bˈeɪɾə.",
+      "phoneme_chars": 64,
+      "phoneme_ids": 131,
+      "max_id": 122,
+      "spec_shape": [
+        513,
+        341
+      ]
+    },
+    {
+      "row": 2,
+      "wav": "0002.wav",
+      "cache_id": "2_Your code compiled on the first try, and I am ge",
+      "seconds": 4.241,
+      "phonemes": "jʊɹ kˈoʊd kəmpˈaɪld ɔnðə fˈɜːst tɹˈaɪ, ænd aɪɐm dʒˈɛnjuːɪnli ʃˈɑːkt.",
+      "phoneme_chars": 68,
+      "phoneme_ids": 139,
+      "max_id": 122,
+      "spec_shape": [
+        513,
+        365
+      ]
+    },
+    {
+      "row": 3,
+      "wav": "0003.wav",
+      "cache_id": "3_You call that a boss fight I have seen two toddl",
+      "seconds": 3.687,
+      "phonemes": "juː kˈɔːl ðˌæɾə bˈɔs fˈaɪt?\naɪ hæv sˈiːn tˈuː tˈɑːdlɚz dˈuː bˈɛɾɚ.",
+      "phoneme_chars": 66,
+      "phoneme_ids": 136,
+      "max_id": 122,
+      "spec_shape": [
+        513,
+        317
+      ]
+    }
+  ],
+  "elapsed_seconds": 0.9
+}

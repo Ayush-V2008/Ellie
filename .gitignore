@@ -7,6 +7,7 @@ __pycache__/
 *.egg-info/
 .venv/
 .venv_xtts/
+.venv_piper/
 venv/
 
 # Downloaded models / caches
@@ -25,3 +26,14 @@ _work/
 *.onnx
 *.pth
 *.pt
+*.ckpt
+
+# Piper training scratch / checkpoints / cache
+lightning_logs/
+training/piper/run/cache/
+training/piper/run/lightning_logs/
+training/piper/run/milestones/
+training/piper/run/*_stdout.log
+training/piper/run/*_stderr.log
+training/piper/run/*_gpu.csv
+training/piper/base/download_*.log

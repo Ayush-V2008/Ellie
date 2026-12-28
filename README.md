@@ -161,6 +161,23 @@ Anything else goes to Gemini. If a local command matches but the app can’t be 
 
 ---
 
+## Custom voice: Piper fine-tune (in progress)
+
+The live assistant still uses edge-tts (`en-IN-NeerjaNeural`). A custom Ellie
+voice is being trained separately with Piper (`en_US-lessac-medium` warmstart,
+299 Ellie clips / 20.4 min, bf16 batch 6 on the 4 GB RTX 3050 Laptop GPU):
+
+- **Status:** Phase 2 setup, preprocessing, smoke test, and milestone
+  checkpoint/ONNX/listening-test tooling are complete. The planned 500-epoch
+  fine-tune has **not** been launched yet; ETA is ~4–4.5 h.
+- **Quick handoff:** [`HANDOFF_PIPER.md`](HANDOFF_PIPER.md)
+- **Full setup, commands, smoke results, milestone exports:**
+  [`training/piper/README.md`](training/piper/README.md)
+- **Raw material:** `training/dataset/` (299 WAVs + `metadata.csv`), voice
+  references in `voice_samples/`, XTTS comparison in `scripts/xtts_clone_test.py`.
+
+---
+
 ## Wake word: “Hey Ellie”
 
 openWakeWord doesn’t ship a “Hey Ellie” model, and the community models on

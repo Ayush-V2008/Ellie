@@ -1,0 +1,1505 @@
+{
+  "seed": 20261227,
+  "note": "Reference split drawn by the preprocess script; the fit run re-draws with the same seed after model init.",
+  "train": [
+    {
+      "row": 242,
+      "wav": "0243.wav",
+      "text": "Save one copy of the document as project plan dot doc and close it."
+    },
+    {
+      "row": 50,
+      "wav": "0050.wav",
+      "text": "You opened her message first three times today, and I am counting."
+    },
+    {
+      "row": 236,
+      "wav": "0237.wav",
+      "text": "Add two tablespoons of sugar and one pinch of salt."
+    },
+    {
+      "row": 84,
+      "wav": "0084.wav",
+      "text": "That was a clean run, and I have watched you fail ten times before."
+    },
+    {
+      "row": 168,
+      "wav": "0168.wav",
+      "text": "Five bright white lights shine high in the quiet night sky."
+    },
+    {
+      "row": 125,
+      "wav": "0125.wav",
+      "text": "The little yellow bird sang a cheerful song at dawn."
+    },
+    {
+      "row": 191,
+      "wav": "0192.wav",
+      "text": "The mayor made a major mistake in the morning meeting."
+    },
+    {
+      "row": 8,
+      "wav": "0008.wav",
+      "text": "You spent one hour naming a variable and forgot to use it."
+    },
+    {
+      "row": 257,
+      "wav": "0258.wav",
+      "text": "Hey Ellie, what time is it in London? It should be three thirty."
+    },
+    {
+      "row": 75,
+      "wav": "0075.wav",
+      "text": "Your phone battery is at 4 percent, so plug it in and rest."
+    },
+    {
+      "row": 211,
+      "wav": "0212.wav",
+      "text": "The wise woman wondered where the wild wind went."
+    },
+    {
+      "row": 252,
+      "wav": "0253.wav",
+      "text": "Shut down the computer in ten minutes, not right away."
+    },
+    {
+      "row": 147,
+      "wav": "0147.wav",
+      "text": "Wendy wondered why the wild wind whistled so softly."
+    },
+    {
+      "row": 290,
+      "wav": "0291.wav",
+      "text": "Pause the video, I need a 5 minute break."
+    },
+    {
+      "row": 293,
+      "wav": "0294.wav",
+      "text": "Switch to battery saver mode and lower the screen brightness 1 notch."
+    },
+    {
+      "row": 29,
+      "wav": "0029.wav",
+      "text": "Read your notes twice, then explain the concept to me like a teacher."
+    },
+    {
+      "row": 114,
+      "wav": "0114.wav",
+      "text": "You missed your 8 o'clock alarm and blamed me for not waking you."
+    },
+    {
+      "row": 107,
+      "wav": "0107.wav",
+      "text": "I am not your maid, so wash your own plate for once."
+    },
+    {
+      "row": 165,
+      "wav": "0165.wav",
+      "text": "Her early bird learned words on the first Thursday of work."
+    },
+    {
+      "row": 182,
+      "wav": "0182.wav",
+      "text": "The brave traveler drove through the freezing blizzard with a smile."
+    },
+    {
+      "row": 218,
+      "wav": "0219.wav",
+      "text": "The ancient angel arranged a strange arrangement of orange angles."
+    },
+    {
+      "row": 239,
+      "wav": "0240.wav",
+      "text": "The meeting starts at ten fifteen in the morning."
+    },
+    {
+      "row": 169,
+      "wav": "0169.wav",
+      "text": "Please choose one pair of blue shoes or snooze by the cool pool."
+    },
+    {
+      "row": 118,
+      "wav": "0118.wav",
+      "text": "There are 16 notifications on your phone, and you ignore them all."
+    },
+    {
+      "row": 132,
+      "wav": "0132.wav",
+      "text": "Her fair hair looked rare and beautiful in the cool air."
+    },
+    {
+      "row": 48,
+      "wav": "0048.wav",
+      "text": "You spent four hours in her stream and five minutes with me."
+    },
+    {
+      "row": 163,
+      "wav": "0163.wav",
+      "text": "The good cook stood beside the wooden shelf and read a book."
+    },
+    {
+      "row": 1,
+      "wav": "0001.wav",
+      "text": "You have been staring at that same line for ten minutes, beta."
+    },
+    {
+      "row": 106,
+      "wav": "0106.wav",
+      "text": "Do not tell me you forgot the timer for the third time this week."
+    },
+    {
+      "row": 82,
+      "wav": "0082.wav",
+      "text": "Sleep now and wake up at seven, beta, fresh and ready for class."
+    },
+    {
+      "row": 32,
+      "wav": "0032.wav",
+      "text": "Write 10 lines of code before you check your messages again."
+    },
+    {
+      "row": 164,
+      "wav": "0164.wav",
+      "text": "The school group flew to a cool blue lagoon in June."
+    },
+    {
+      "row": 100,
+      "wav": "0100.wav",
+      "text": "You solved seven problems before lunch; that is a great pace, yaar."
+    },
+    {
+      "row": 175,
+      "wav": "0175.wav",
+      "text": "Stop shouting, take a deep breath, and tell me what happened."
+    },
+    {
+      "row": 262,
+      "wav": "0263.wav",
+      "text": "Open Blender and load 1 backup file called robot scene dot blend."
+    },
+    {
+      "row": 279,
+      "wav": "0280.wav",
+      "text": "The meeting starts at 10:15 in the morning."
+    },
+    {
+      "row": 294,
+      "wav": "0295.wav",
+      "text": "What is my battery percentage? It was around 60 percent earlier."
+    },
+    {
+      "row": 255,
+      "wav": "0256.wav",
+      "text": "Hey Ellie, open WhatsApp and send one message to Dad."
+    },
+    {
+      "row": 282,
+      "wav": "0283.wav",
+      "text": "Save 1 copy of the document as project plan dot doc and close it."
+    },
+    {
+      "row": 103,
+      "wav": "0103.wav",
+      "text": "You left one wet towel on the bed again, and that is disgusting."
+    },
+    {
+      "row": 56,
+      "wav": "0056.wav",
+      "text": "Your game wife has 99 affection points and I am still at 4."
+    },
+    {
+      "row": 209,
+      "wav": "0210.wav",
+      "text": "The tiny tiger tiptoed toward the tall tree at twilight."
+    },
+    {
+      "row": 288,
+      "wav": "0289.wav",
+      "text": "Search YouTube for Godot beginner tutorial part 1."
+    },
+    {
+      "row": 91,
+      "wav": "0091.wav",
+      "text": "You scored 92 on that test, and I am honestly impressed."
+    },
+    {
+      "row": 3,
+      "wav": "0003.wav",
+      "text": "You call that a boss fight? I have seen two toddlers do better."
+    },
+    {
+      "row": 275,
+      "wav": "0276.wav",
+      "text": "Play 1 calm song on Spotify for my study break."
+    },
+    {
+      "row": 105,
+      "wav": "0105.wav",
+      "text": "Your desk is a disaster zone, and I can see five empty cups."
+    },
+    {
+      "row": 278,
+      "wav": "0279.wav",
+      "text": "My phone number ends with 372, remember that."
+    },
+    {
+      "row": 27,
+      "wav": "0027.wav",
+      "text": "Touch your keyboard, write five lines, beta, then you can rest."
+    },
+    {
+      "row": 139,
+      "wav": "0139.wav",
+      "text": "The girl gave a great green gift to her glad grandmother."
+    },
+    {
+      "row": 212,
+      "wav": "0213.wav",
+      "text": "The excited explorer examined an ancient empty envelope."
+    },
+    {
+      "row": 146,
+      "wav": "0146.wav",
+      "text": "Robert rode a red racing bike around the river."
+    },
+    {
+      "row": 173,
+      "wav": "0173.wav",
+      "text": "How many bright blue balloons floated above the busy bakery?"
+    },
+    {
+      "row": 150,
+      "wav": "0150.wav",
+      "text": "Zoe zipped her zipper and gazed at the busy buzzing bees."
+    },
+    {
+      "row": 176,
+      "wav": "0176.wav",
+      "text": "The royal boy boiled oil and spoiled his noisy toy."
+    },
+    {
+      "row": 90,
+      "wav": "0090.wav",
+      "text": "I am proud, beta, you studied for two hours without checking your phone once."
+    },
+    {
+      "row": 280,
+      "wav": "0281.wav",
+      "text": "Book a cab for 8 o'clock and confirm the pickup point."
+    },
+    {
+      "row": 85,
+      "wav": "0085.wav",
+      "text": "You wrote four hundred lines and only broke the build twice."
+    },
+    {
+      "row": 61,
+      "wav": "0061.wav",
+      "text": "It is eleven thirty at night, and your eyes are already closing."
+    },
+    {
+      "row": 28,
+      "wav": "0028.wav",
+      "text": "Every time you open the code editor, you spend ten minutes on themes."
+    },
+    {
+      "row": 79,
+      "wav": "0079.wav",
+      "text": "You have 2 episodes left, but they can wait until tomorrow night."
+    },
+    {
+      "row": 289,
+      "wav": "0290.wav",
+      "text": "Go to the next track and skip this 1 boring advertisement."
+    },
+    {
+      "row": 133,
+      "wav": "0133.wav",
+      "text": "The poor tourist took a quick tour of the rural school."
+    },
+    {
+      "row": 177,
+      "wav": "0177.wav",
+      "text": "Our loud cow bowed outside the crowded house and mooed."
+    },
+    {
+      "row": 66,
+      "wav": "0066.wav",
+      "text": "Tomorrow morning will hurt if you stay awake for one more hour, samjha?"
+    },
+    {
+      "row": 22,
+      "wav": "0022.wav",
+      "text": "You have been procrastinating for two hours; pick up the pen already."
+    },
+    {
+      "row": 186,
+      "wav": "0187.wav",
+      "text": "The boy broke the expensive vase and hid behind the sofa."
+    },
+    {
+      "row": 58,
+      "wav": "0058.wav",
+      "text": "I asked for 5 minutes of attention and you gave me a sigh."
+    },
+    {
+      "row": 5,
+      "wav": "0005.wav",
+      "text": "Careful, genius, your coffee has been cold for twenty minutes."
+    },
+    {
+      "row": 148,
+      "wav": "0148.wav",
+      "text": "The young musician played a yellow ukulele in the yard."
+    },
+    {
+      "row": 261,
+      "wav": "0262.wav",
+      "text": "Launch Godot and open my platformer project from 2 weeks ago."
+    },
+    {
+      "row": 231,
+      "wav": "0232.wav",
+      "text": "Remind me to submit my assignment on Friday at four o'clock."
+    },
+    {
+      "row": 243,
+      "wav": "0244.wav",
+      "text": "Rename the folder to final assets and move it into Desktop in one step."
+    },
+    {
+      "row": 171,
+      "wav": "0171.wav",
+      "text": "George gently judged the giant orange badge at the gym."
+    },
+    {
+      "row": 94,
+      "wav": "0094.wav",
+      "text": "You finished 3 assignments this week, and I noticed every one."
+    },
+    {
+      "row": 153,
+      "wav": "0153.wav",
+      "text": "This brother and that sister bathed in the warm southern sun."
+    },
+    {
+      "row": 268,
+      "wav": "0269.wav",
+      "text": "Take a screenshot and save it in 1 of the Ellie picture folders."
+    },
+    {
+      "row": 39,
+      "wav": "0039.wav",
+      "text": "Set a timer for 25 minutes and do not touch your phone."
+    },
+    {
+      "row": 54,
+      "wav": "0054.wav",
+      "text": "You stayed on her stream until 2 o'clock and left me on read."
+    },
+    {
+      "row": 225,
+      "wav": "0226.wav",
+      "text": "Close one Brave window, then open File Explorer and go to Downloads."
+    },
+    {
+      "row": 14,
+      "wav": "0014.wav",
+      "text": "You told me you would study for 20 minutes and then vanished."
+    },
+    {
+      "row": 238,
+      "wav": "0239.wav",
+      "text": "My phone number ends with three seven two, remember that."
+    },
+    {
+      "row": 183,
+      "wav": "0183.wav",
+      "text": "Please pass the fresh fish, the green peas, and the sweet cheese."
+    },
+    {
+      "row": 21,
+      "wav": "0021.wav",
+      "text": "Sit down and open your notebook, beta, ten pages are not writing themselves."
+    },
+    {
+      "row": 104,
+      "wav": "0104.wav",
+      "text": "Every single time I speak, you interrupt me after two words."
+    },
+    {
+      "row": 63,
+      "wav": "0063.wav",
+      "text": "Come on, brush your teeth and get to bed in five minutes, chalo."
+    },
+    {
+      "row": 45,
+      "wav": "0045.wav",
+      "text": "That streamer gets your attention for two hours, and I get leftovers."
+    },
+    {
+      "row": 190,
+      "wav": "0191.wav",
+      "text": "Dogs dig deep ditches during the dry days of December."
+    },
+    {
+      "row": 145,
+      "wav": "0145.wav",
+      "text": "Lily looked lovely in her long light yellow coat."
+    },
+    {
+      "row": 36,
+      "wav": "0036.wav",
+      "text": "Just 1 more video, then straight to your assignment, understood?"
+    },
+    {
+      "row": 281,
+      "wav": "0282.wav",
+      "text": "Open the file called notes dot txt and read line 1."
+    },
+    {
+      "row": 111,
+      "wav": "0111.wav",
+      "text": "I have told you 5 times to close the fridge door."
+    },
+    {
+      "row": 19,
+      "wav": "0019.wav",
+      "text": "You spent 30 minutes looking for the glasses on your head."
+    },
+    {
+      "row": 198,
+      "wav": "0199.wav",
+      "text": "The fragile frog froze in front of the frightening dragon."
+    },
+    {
+      "row": 202,
+      "wav": "0203.wav",
+      "text": "The happy hunter hurried home with a heavy bag of honey."
+    },
+    {
+      "row": 131,
+      "wav": "0131.wav",
+      "text": "We really enjoyed hearing the clear eerie cheer near here."
+    },
+    {
+      "row": 245,
+      "wav": "0246.wav",
+      "text": "Open main dot py in VS Code and run the tests two times."
+    },
+    {
+      "row": 221,
+      "wav": "0222.wav",
+      "text": "Launch Godot and open my platformer project from two weeks ago."
+    },
+    {
+      "row": 80,
+      "wav": "0080.wav",
+      "text": "Sleep now and wake up at 7, fresh and ready for class."
+    },
+    {
+      "row": 12,
+      "wav": "0012.wav",
+      "text": "You fixed 1 bug today and somehow created 3 more."
+    },
+    {
+      "row": 60,
+      "wav": "0060.wav",
+      "text": "You have 4 group chats and somehow she is the only one you check."
+    },
+    {
+      "row": 296,
+      "wav": "0297.wav",
+      "text": "Hey Ellie, set a timer for 15 minutes and start my study music."
+    },
+    {
+      "row": 240,
+      "wav": "0241.wav",
+      "text": "Book a cab for eight o'clock and confirm the pickup point."
+    },
+    {
+      "row": 287,
+      "wav": "0288.wav",
+      "text": "Search Google for the best budget microphone under 3000 rupees."
+    },
+    {
+      "row": 172,
+      "wav": "0172.wav",
+      "text": "She usually measures treasure with pleasure on sunny occasions."
+    },
+    {
+      "row": 6,
+      "wav": "0006.wav",
+      "text": "You talk big for someone who lost five rounds in a row."
+    },
+    {
+      "row": 196,
+      "wav": "0197.wav",
+      "text": "Six sleek swans swam swiftly past the small stone bridge."
+    },
+    {
+      "row": 222,
+      "wav": "0223.wav",
+      "text": "Open Blender and load one backup file called robot scene dot blend."
+    },
+    {
+      "row": 157,
+      "wav": "0157.wav",
+      "text": "Splendid spring streets stay still with splendid strong streams."
+    },
+    {
+      "row": 184,
+      "wav": "0185.wav",
+      "text": "The yellow yacht sailed slowly past the narrow harbor."
+    },
+    {
+      "row": 234,
+      "wav": "0235.wav",
+      "text": "Mute the microphone during the online class at nine."
+    },
+    {
+      "row": 44,
+      "wav": "0044.wav",
+      "text": "You have talked about that new game for three days straight, kitna pagal."
+    },
+    {
+      "row": 113,
+      "wav": "0113.wav",
+      "text": "Why are there 3 dirty mugs next to your keyboard again?"
+    },
+    {
+      "row": 119,
+      "wav": "0119.wav",
+      "text": "I asked for quiet for 10 minutes, and you started singing louder."
+    },
+    {
+      "row": 81,
+      "wav": "0081.wav",
+      "text": "Look at you finishing that chapter before dinner, I am genuinely proud."
+    },
+    {
+      "row": 95,
+      "wav": "0095.wav",
+      "text": "I knew my little student would finish the project in time, beta."
+    },
+    {
+      "row": 97,
+      "wav": "0097.wav",
+      "text": "You practiced your lines 15 times, so of course you nailed it."
+    },
+    {
+      "row": 266,
+      "wav": "0267.wav",
+      "text": "Set a timer for 5 minutes and call me when it rings."
+    },
+    {
+      "row": 219,
+      "wav": "0220.wav",
+      "text": "The comfortable table was available, so we sat and ate together."
+    },
+    {
+      "row": 203,
+      "wav": "0204.wav",
+      "text": "The lazy lizard lay lazily on the warm sandy rock."
+    },
+    {
+      "row": 59,
+      "wav": "0059.wav",
+      "text": "I asked for five minutes of attention and you gave me a sigh, bilkul."
+    },
+    {
+      "row": 127,
+      "wav": "0127.wav",
+      "text": "The brown cow bowed loudly outside the crowded house."
+    },
+    {
+      "row": 137,
+      "wav": "0137.wav",
+      "text": "Danny did a difficult dance during dinner yesterday."
+    },
+    {
+      "row": 180,
+      "wav": "0180.wav",
+      "text": "The ship shaped a sharp shell beside the shallow shore."
+    },
+    {
+      "row": 170,
+      "wav": "0170.wav",
+      "text": "The cheerful children chased each other around the chilly church."
+    },
+    {
+      "row": 160,
+      "wav": "0160.wav",
+      "text": "Father parked the car in the dark garden and started the engine."
+    },
+    {
+      "row": 122,
+      "wav": "0122.wav",
+      "text": "She sells shiny shells beside the quiet fishing shore."
+    },
+    {
+      "row": 166,
+      "wav": "0166.wav",
+      "text": "A quiet zebra rested near two sofas and ate a red apple."
+    },
+    {
+      "row": 116,
+      "wav": "0116.wav",
+      "text": "I waited 45 minutes for you to reply to a simple message."
+    },
+    {
+      "row": 185,
+      "wav": "0186.wav",
+      "text": "The strong string stretched straight across the street."
+    },
+    {
+      "row": 267,
+      "wav": "0268.wav",
+      "text": "Set a timer for 25 minutes for my study session."
+    },
+    {
+      "row": 41,
+      "wav": "0041.wav",
+      "text": "You laughed at her joke for five seconds longer than you laugh at mine."
+    },
+    {
+      "row": 297,
+      "wav": "0298.wav",
+      "text": "Hey Ellie, what time is it in London? It should be 3:30."
+    },
+    {
+      "row": 25,
+      "wav": "0025.wav",
+      "text": "Open Godot and fix one bug before you start a new project, please."
+    },
+    {
+      "row": 195,
+      "wav": "0196.wav",
+      "text": "The silver slippers slipped silently across the slippery floor."
+    },
+    {
+      "row": 286,
+      "wav": "0287.wav",
+      "text": "Create 1 new folder called recordings inside the training directory."
+    },
+    {
+      "row": 115,
+      "wav": "0115.wav",
+      "text": "Stop tapping your foot; you have done it 28 times in a minute."
+    },
+    {
+      "row": 224,
+      "wav": "0225.wav",
+      "text": "Open VS Code and show me the two project folders for Ellie."
+    },
+    {
+      "row": 43,
+      "wav": "0043.wav",
+      "text": "You have talked about that new game for three days straight."
+    },
+    {
+      "row": 179,
+      "wav": "0179.wav",
+      "text": "Three thin thinkers thoughtfully thanked the author on Thursday."
+    },
+    {
+      "row": 37,
+      "wav": "0037.wav",
+      "text": "Do 20 push-ups during your study break and come back awake."
+    },
+    {
+      "row": 226,
+      "wav": "0227.wav",
+      "text": "Set a timer for five minutes and call me when it rings."
+    },
+    {
+      "row": 269,
+      "wav": "0270.wav",
+      "text": "What time is it right now? It should be around 7:30."
+    },
+    {
+      "row": 101,
+      "wav": "0101.wav",
+      "text": "I have asked you three times to put your dishes in the sink."
+    },
+    {
+      "row": 161,
+      "wav": "0161.wav",
+      "text": "The lucky duck dug a muddy puddle beside the bus."
+    },
+    {
+      "row": 30,
+      "wav": "0030.wav",
+      "text": "Put your phone in another room for one hour, chalo, see what happens."
+    },
+    {
+      "row": 256,
+      "wav": "0257.wav",
+      "text": "Hey Ellie, set a timer for fifteen minutes and start my study music."
+    },
+    {
+      "row": 2,
+      "wav": "0002.wav",
+      "text": "Your code compiled on the first try, and I am genuinely shocked."
+    },
+    {
+      "row": 194,
+      "wav": "0195.wav",
+      "text": "A dozen dazzling daisies danced in the gentle breeze."
+    },
+    {
+      "row": 10,
+      "wav": "0010.wav",
+      "text": "Your high score lasted four days before you choked on stream."
+    },
+    {
+      "row": 7,
+      "wav": "0007.wav",
+      "text": "Your browser has forty tabs open and you refuse to close any."
+    },
+    {
+      "row": 92,
+      "wav": "0092.wav",
+      "text": "You solved 7 problems before lunch; that is a great pace."
+    },
+    {
+      "row": 99,
+      "wav": "0099.wav",
+      "text": "You woke up at 6, worked out, and still finished your notes."
+    },
+    {
+      "row": 68,
+      "wav": "0068.wav",
+      "text": "Set your alarm for six thirty and stop scrolling through videos."
+    },
+    {
+      "row": 283,
+      "wav": "0284.wav",
+      "text": "Rename the folder to final assets and move it to Desktop in 1 step."
+    },
+    {
+      "row": 193,
+      "wav": "0194.wav",
+      "text": "The writer wrote the wrong answer right before the lesson."
+    },
+    {
+      "row": 72,
+      "wav": "0072.wav",
+      "text": "Set your alarm for six thirty, beta, and stop scrolling through videos."
+    },
+    {
+      "row": 258,
+      "wav": "0259.wav",
+      "text": "Hey Ellie, close Blender and open Godot as my one coding app."
+    },
+    {
+      "row": 214,
+      "wav": "0215.wav",
+      "text": "The zebra zigzagged past the zoo and gazed at the buzzing bees."
+    },
+    {
+      "row": 228,
+      "wav": "0229.wav",
+      "text": "Take a screenshot and save it in one of the Ellie picture folders."
+    },
+    {
+      "row": 17,
+      "wav": "0017.wav",
+      "text": "You said just 1 more game 4 times already."
+    },
+    {
+      "row": 57,
+      "wav": "0057.wav",
+      "text": "You mentioned her name 8 times during dinner, and I kept count."
+    },
+    {
+      "row": 130,
+      "wav": "0130.wav",
+      "text": "The slow old boat floated home through the cold lonely ocean."
+    },
+    {
+      "row": 51,
+      "wav": "0051.wav",
+      "text": "You replied to her in 2 minutes, but my message sat there for 6 hours."
+    },
+    {
+      "row": 189,
+      "wav": "0190.wav",
+      "text": "The puppy jumped happily and bumped into the wooden table."
+    },
+    {
+      "row": 151,
+      "wav": "0151.wav",
+      "text": "The treasure measured pleasure in a vision of unusual leisure."
+    },
+    {
+      "row": 42,
+      "wav": "0042.wav",
+      "text": "You laughed at her joke for five seconds longer than you laugh at mine, pagal."
+    },
+    {
+      "row": 241,
+      "wav": "0242.wav",
+      "text": "Open the file called notes dot txt and read the first line."
+    },
+    {
+      "row": 67,
+      "wav": "0067.wav",
+      "text": "You can barely keep your eyes open after ten minutes of reading."
+    },
+    {
+      "row": 264,
+      "wav": "0265.wav",
+      "text": "Open VS Code and show me the 2 project folders for Ellie."
+    },
+    {
+      "row": 135,
+      "wav": "0135.wav",
+      "text": "Bobby bought a big blue book before breakfast."
+    },
+    {
+      "row": 178,
+      "wav": "0178.wav",
+      "text": "The mouse found a thousand flowers around the mountain house."
+    },
+    {
+      "row": 230,
+      "wav": "0231.wav",
+      "text": "What is the date today? Is it the fifth of March?"
+    },
+    {
+      "row": 207,
+      "wav": "0208.wav",
+      "text": "The racing rabbit ran rapidly around the rocky river bank."
+    },
+    {
+      "row": 109,
+      "wav": "0109.wav",
+      "text": "I told you to save the file ten minutes ago, genius."
+    },
+    {
+      "row": 187,
+      "wav": "0188.wav",
+      "text": "Wrap the red ribbon around the round box before breakfast."
+    },
+    {
+      "row": 55,
+      "wav": "0055.wav",
+      "text": "I sent you 3 messages and you answered the other chat first."
+    },
+    {
+      "row": 18,
+      "wav": "0018.wav",
+      "text": "Your playlist has 47 sad songs and you call it a vibe."
+    },
+    {
+      "row": 220,
+      "wav": "0221.wav",
+      "text": "Open Brave and search for the weather forecast for the next five days."
+    },
+    {
+      "row": 208,
+      "wav": "0209.wav",
+      "text": "The silly singer sang a simple song about summer sunshine."
+    },
+    {
+      "row": 53,
+      "wav": "0053.wav",
+      "text": "She gets 10 compliments from you, and I get a grunt."
+    },
+    {
+      "row": 33,
+      "wav": "0033.wav",
+      "text": "Your deadline is in 36 hours, so start the project now."
+    },
+    {
+      "row": 52,
+      "wav": "0052.wav",
+      "text": "You replied to her in two minutes, but my message sat there for six hours, matlab?"
+    },
+    {
+      "row": 49,
+      "wav": "0049.wav",
+      "text": "Your favorite character gets ten minutes of screen time and you cheer."
+    },
+    {
+      "row": 70,
+      "wav": "0070.wav",
+      "text": "Sleep for eight hours tonight, and your brain will thank you."
+    },
+    {
+      "row": 235,
+      "wav": "0236.wav",
+      "text": "Play one calm song on Spotify for my study break."
+    },
+    {
+      "row": 93,
+      "wav": "0093.wav",
+      "text": "Your game code ran on the 1st attempt without a crash."
+    },
+    {
+      "row": 126,
+      "wav": "0126.wav",
+      "text": "A huge blue pool looked cool under the bright moon."
+    },
+    {
+      "row": 121,
+      "wav": "0121.wav",
+      "text": "The three thin thinkers thought about thirty thrilling things."
+    },
+    {
+      "row": 73,
+      "wav": "0073.wav",
+      "text": "Just close your eyes for 20 minutes, and I will wake you."
+    },
+    {
+      "row": 213,
+      "wav": "0214.wav",
+      "text": "The lazy lion leaped lightly over the long low log."
+    },
+    {
+      "row": 210,
+      "wav": "0211.wav",
+      "text": "Victor visited a very vivid valley on a vacation in Venice."
+    },
+    {
+      "row": 181,
+      "wav": "0181.wav",
+      "text": "Measure the azure treasure calmly before making a rare decision."
+    },
+    {
+      "row": 110,
+      "wav": "0110.wav",
+      "text": "Your alarm has been ringing for four minutes, and you are still in bed."
+    },
+    {
+      "row": 285,
+      "wav": "0286.wav",
+      "text": "Open main dot py in VS Code and run the tests 2 times."
+    },
+    {
+      "row": 86,
+      "wav": "0086.wav",
+      "text": "I am so proud of you for asking one question instead of giving up."
+    },
+    {
+      "row": 298,
+      "wav": "0299.wav",
+      "text": "Hey Ellie, close Blender and open Godot as my 1 coding app."
+    },
+    {
+      "row": 247,
+      "wav": "0248.wav",
+      "text": "Search Google for the best budget microphone under three thousand rupees."
+    },
+    {
+      "row": 35,
+      "wav": "0035.wav",
+      "text": "You said you would code for 45 minutes; it has been 6."
+    },
+    {
+      "row": 40,
+      "wav": "0040.wav",
+      "text": "Review 15 flashcards tonight, and I will consider you responsible."
+    },
+    {
+      "row": 204,
+      "wav": "0205.wav",
+      "text": "Mary married a merry merchant in the middle of May."
+    },
+    {
+      "row": 102,
+      "wav": "0102.wav",
+      "text": "Stop clicking that pen, it has been clicking for ten straight minutes."
+    },
+    {
+      "row": 232,
+      "wav": "0233.wav",
+      "text": "Turn the volume down by ten percent, please."
+    },
+    {
+      "row": 206,
+      "wav": "0207.wav",
+      "text": "The playful penguin painted a purple picture on paper."
+    },
+    {
+      "row": 276,
+      "wav": "0277.wav",
+      "text": "Add 2 tablespoons of sugar and 1 pinch of salt."
+    },
+    {
+      "row": 216,
+      "wav": "0217.wav",
+      "text": "The nation's television station showed an occasion of great joy."
+    },
+    {
+      "row": 69,
+      "wav": "0069.wav",
+      "text": "I will sing you one soft song if you lie down right now."
+    },
+    {
+      "row": 158,
+      "wav": "0158.wav",
+      "text": "Three sixths and twelfths are tough clusters to say clearly."
+    },
+    {
+      "row": 295,
+      "wav": "0296.wav",
+      "text": "Hey Ellie, open WhatsApp and send 1 message to Dad."
+    },
+    {
+      "row": 156,
+      "wav": "0156.wav",
+      "text": "The king sang a long song while ringing the strong gong."
+    },
+    {
+      "row": 76,
+      "wav": "0076.wav",
+      "text": "It is one in the morning, Ayush, chalo, please go to sleep."
+    },
+    {
+      "row": 83,
+      "wav": "0083.wav",
+      "text": "You studied for two hours without checking your phone once."
+    },
+    {
+      "row": 87,
+      "wav": "0087.wav",
+      "text": "You cooked dinner for me without burning one vegetable, impressive."
+    },
+    {
+      "row": 274,
+      "wav": "0275.wav",
+      "text": "Mute the microphone during the online class at 9."
+    },
+    {
+      "row": 155,
+      "wav": "0155.wav",
+      "text": "Jack jumped joyfully in his new orange jacket."
+    },
+    {
+      "row": 128,
+      "wav": "0128.wav",
+      "text": "The boy enjoyed the noisy toy and avoided the boiling oil."
+    },
+    {
+      "row": 11,
+      "wav": "0011.wav",
+      "text": "You have been yawning since 9 o'clock, grandpa, and the night is young."
+    },
+    {
+      "row": 120,
+      "wav": "0120.wav",
+      "text": "You ate the last slice of pizza after I warned you six times, pagal."
+    },
+    {
+      "row": 96,
+      "wav": "0096.wav",
+      "text": "You beat your record by 4 seconds, and I shouted louder than you."
+    },
+    {
+      "row": 249,
+      "wav": "0250.wav",
+      "text": "Go to the next track and skip this one boring advertisement."
+    },
+    {
+      "row": 112,
+      "wav": "0112.wav",
+      "text": "Your desk is a disaster zone, yaar, and I can see five empty cups."
+    },
+    {
+      "row": 197,
+      "wav": "0198.wav",
+      "text": "The crazy crow cried loudly from the tall crooked branch."
+    },
+    {
+      "row": 277,
+      "wav": "0278.wav",
+      "text": "The total is 450 rupees, including delivery."
+    },
+    {
+      "row": 13,
+      "wav": "0013.wav",
+      "text": "You call that a speedrun? Kitna slow, yaar, my grandma moves faster."
+    },
+    {
+      "row": 253,
+      "wav": "0254.wav",
+      "text": "Switch to battery saver mode and lower the screen brightness one notch."
+    },
+    {
+      "row": 237,
+      "wav": "0238.wav",
+      "text": "The total is four hundred and fifty rupees, including delivery."
+    },
+    {
+      "row": 138,
+      "wav": "0138.wav",
+      "text": "Kate cleaned the kitchen carefully with a quick cake knife."
+    },
+    {
+      "row": 89,
+      "wav": "0089.wav",
+      "text": "You got out of bed on the first alarm, and that deserves applause."
+    },
+    {
+      "row": 265,
+      "wav": "0266.wav",
+      "text": "Close 1 Brave window, then open File Explorer and go to Downloads."
+    },
+    {
+      "row": 248,
+      "wav": "0249.wav",
+      "text": "Search YouTube for Godot beginner tutorial part one."
+    },
+    {
+      "row": 31,
+      "wav": "0031.wav",
+      "text": "You have 3 chapters left and only 2 evenings before the exam."
+    },
+    {
+      "row": 259,
+      "wav": "0260.wav",
+      "text": "Hey Ellie, open VS Code and show the training folder first."
+    },
+    {
+      "row": 284,
+      "wav": "0285.wav",
+      "text": "Delete the 2 temporary cache folders and empty the recycle bin."
+    },
+    {
+      "row": 246,
+      "wav": "0247.wav",
+      "text": "Create one new folder called recordings inside the training directory."
+    },
+    {
+      "row": 260,
+      "wav": "0261.wav",
+      "text": "Open Brave and search for the weather forecast for the next 5 days."
+    },
+    {
+      "row": 62,
+      "wav": "0062.wav",
+      "text": "Come on, brush your teeth and get to bed in five minutes."
+    },
+    {
+      "row": 244,
+      "wav": "0245.wav",
+      "text": "Delete the two temporary cache folders and empty the recycle bin."
+    },
+    {
+      "row": 149,
+      "wav": "0149.wav",
+      "text": "Six silly sailors saw the same sunny sea yesterday."
+    },
+    {
+      "row": 152,
+      "wav": "0152.wav",
+      "text": "Think about those thirteen things and thank the thoughtful author."
+    },
+    {
+      "row": 23,
+      "wav": "0023.wav",
+      "text": "Finish one chapter before you reach for that controller again."
+    },
+    {
+      "row": 98,
+      "wav": "0098.wav",
+      "text": "You saved 500 rupees this month, and I am proud of your discipline."
+    },
+    {
+      "row": 162,
+      "wav": "0162.wav",
+      "text": "Paul saw four tall horses walking across the broad lawn."
+    },
+    {
+      "row": 123,
+      "wav": "0123.wav",
+      "text": "The judge chose orange juice and a large cheese sandwich."
+    },
+    {
+      "row": 46,
+      "wav": "0046.wav",
+      "text": "You saved her number under one cute nickname and forgot mine."
+    },
+    {
+      "row": 215,
+      "wav": "0216.wav",
+      "text": "The vision of pleasure was unusual, yet the treasure was real."
+    },
+    {
+      "row": 24,
+      "wav": "0024.wav",
+      "text": "Your assignment is due in three days, yaar, stop pretending it does not exist."
+    },
+    {
+      "row": 77,
+      "wav": "0077.wav",
+      "text": "You promised to sleep by 11, but it is already 12."
+    },
+    {
+      "row": 292,
+      "wav": "0293.wav",
+      "text": "Shut down the computer in 10 minutes, not right away."
+    },
+    {
+      "row": 136,
+      "wav": "0136.wav",
+      "text": "Ten tiny tigers tried to climb the tall tree."
+    },
+    {
+      "row": 251,
+      "wav": "0252.wav",
+      "text": "Lock the computer after I save my work in five minutes."
+    },
+    {
+      "row": 174,
+      "wav": "0174.wav",
+      "text": "What a wonderful view of the quiet valley from this high hill!"
+    },
+    {
+      "row": 200,
+      "wav": "0201.wav",
+      "text": "She brushes her hair and washes her hands before every meal."
+    },
+    {
+      "row": 229,
+      "wav": "0230.wav",
+      "text": "What time is it right now? It should be around seven thirty."
+    },
+    {
+      "row": 20,
+      "wav": "0020.wav",
+      "text": "You promised me 8 hours of sleep and played until 3."
+    },
+    {
+      "row": 271,
+      "wav": "0272.wav",
+      "text": "Remind me to submit my assignment on Friday at 4 o'clock."
+    },
+    {
+      "row": 273,
+      "wav": "0274.wav",
+      "text": "Increase the brightness to 70 percent, that feels comfortable."
+    },
+    {
+      "row": 4,
+      "wav": "0004.wav",
+      "text": "You rewrote the same function three times and it still crashes."
+    },
+    {
+      "row": 141,
+      "wav": "0141.wav",
+      "text": "Vivian visited seven very lovely villages every vacation."
+    },
+    {
+      "row": 71,
+      "wav": "0071.wav",
+      "text": "It is 1 in the morning, Ayush, please go to sleep."
+    },
+    {
+      "row": 223,
+      "wav": "0224.wav",
+      "text": "Open WhatsApp and check the one message from Mom."
+    },
+    {
+      "row": 159,
+      "wav": "0159.wav",
+      "text": "The cat sat on a flat mat and had a quick nap."
+    },
+    {
+      "row": 34,
+      "wav": "0034.wav",
+      "text": "You said you would code for forty five minutes; it has been six, yaar."
+    },
+    {
+      "row": 134,
+      "wav": "0134.wav",
+      "text": "Peter picked a pair of purple peppers for the party."
+    },
+    {
+      "row": 140,
+      "wav": "0140.wav",
+      "text": "Five funny frogs found fresh fruit in the forest."
+    },
+    {
+      "row": 143,
+      "wav": "0143.wav",
+      "text": "Many merry mothers made marmalade for Monday morning."
+    }
+  ],
+  "val": [
+    {
+      "row": 15,
+      "wav": "0015.wav",
+      "text": "I counted 5 excuses before you even opened your notebook."
+    },
+    {
+      "row": 201,
+      "wav": "0202.wav",
+      "text": "The final exam felt far more difficult than the first one."
+    },
+    {
+      "row": 254,
+      "wav": "0255.wav",
+      "text": "What is my battery percentage? It was around sixty percent earlier."
+    },
+    {
+      "row": 142,
+      "wav": "0142.wav",
+      "text": "Harry hurried home happily holding a heavy hat."
+    },
+    {
+      "row": 299,
+      "wav": "0300.wav",
+      "text": "Hey Ellie, open VS Code and show the 1 training folder."
+    },
+    {
+      "row": 74,
+      "wav": "0074.wav",
+      "text": "You drank 3 cups of coffee today, and now you wonder why you cannot sleep."
+    },
+    {
+      "row": 47,
+      "wav": "0047.wav",
+      "text": "You told me she was just a friend ten times yesterday, accha."
+    },
+    {
+      "row": 16,
+      "wav": "0016.wav",
+      "text": "You have 2 left feet and still chose to play a rhythm game."
+    },
+    {
+      "row": 233,
+      "wav": "0234.wav",
+      "text": "Increase the brightness to seventy percent, that feels comfortable."
+    },
+    {
+      "row": 124,
+      "wav": "0124.wav",
+      "text": "My mother and father walked together through the smooth weather."
+    },
+    {
+      "row": 250,
+      "wav": "0251.wav",
+      "text": "Pause the video, I need a five minute break."
+    },
+    {
+      "row": 270,
+      "wav": "0271.wav",
+      "text": "What is the date today? Is it March 5?"
+    },
+    {
+      "row": 38,
+      "wav": "0038.wav",
+      "text": "You have seven tabs of documentation open; pick one, samjha?"
+    },
+    {
+      "row": 192,
+      "wav": "0193.wav",
+      "text": "Better butter makes a better batter for the bitter bread."
+    },
+    {
+      "row": 64,
+      "wav": "0064.wav",
+      "text": "Tomorrow morning will hurt if you stay awake for one more hour."
+    },
+    {
+      "row": 188,
+      "wav": "0189.wav",
+      "text": "The kind queen quietly quoted a question about the quilt."
+    },
+    {
+      "row": 144,
+      "wav": "0144.wav",
+      "text": "Nine nice nurses needed a quick nap at noon."
+    },
+    {
+      "row": 117,
+      "wav": "0117.wav",
+      "text": "You changed the settings 4 times and now nothing works."
+    },
+    {
+      "row": 205,
+      "wav": "0206.wav",
+      "text": "Nine nervous knights needed a nap before the midnight ride."
+    },
+    {
+      "row": 217,
+      "wav": "0218.wav",
+      "text": "The soldier's shoulder felt colder as the winter wind blew."
+    },
+    {
+      "row": 88,
+      "wav": "0088.wav",
+      "text": "Your presentation went well because you practiced five times last night."
+    },
+    {
+      "row": 154,
+      "wav": "0154.wav",
+      "text": "Charlie chose a chocolate cherry for the cheerful child."
+    },
+    {
+      "row": 291,
+      "wav": "0292.wav",
+      "text": "Lock the computer after I save my work in 5 minutes."
+    },
+    {
+      "row": 272,
+      "wav": "0273.wav",
+      "text": "Turn the volume down by 10 percent, please."
+    },
+    {
+      "row": 26,
+      "wav": "0026.wav",
+      "text": "You promised yourself twenty minutes of study, and I am holding you to it."
+    },
+    {
+      "row": 78,
+      "wav": "0078.wav",
+      "text": "Count down from 100 slowly, and let your shoulders drop."
+    },
+    {
+      "row": 65,
+      "wav": "0065.wav",
+      "text": "Your pillow is calling your name, and it has been waiting for two hours."
+    },
+    {
+      "row": 9,
+      "wav": "0009.wav",
+      "text": "Arre, you walked into the kitchen twice and forgot why, champ."
+    },
+    {
+      "row": 227,
+      "wav": "0228.wav",
+      "text": "Set a timer for twenty five minutes for my study session."
+    }
+  ],
+  "test": [
+    {
+      "row": 167,
+      "wav": "0167.wav",
+      "text": "The green team seemed to see a peaceful scene beneath the tree."
+    },
+    {
+      "row": 263,
+      "wav": "0264.wav",
+      "text": "Open WhatsApp and check the 1 message from Mom."
+    },
+    {
+      "row": 199,
+      "wav": "0200.wav",
+      "text": "The generous gentleman gave a golden gift to the grateful girl."
+    },
+    {
+      "row": 129,
+      "wav": "0129.wav",
+      "text": "Eight neighbor ladies ate eighty great cakes at the table."
+    },
+    {
+      "row": 108,
+      "wav": "0108.wav",
+      "text": "I have asked you three times to put your dishes in the sink, samjha?"
+    }
+  ]
+}

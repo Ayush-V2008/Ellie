@@ -1,0 +1,39 @@
+# Piper fine-tune smoke test for Ellie (25 batches = 50 Lightning global steps).
+# Run from the repo root with last.ckpt saved this epoch (every_n_epochs=1):
+#   $env:ELLIE_LAST_CKPT_EVERY="1"
+#   .venv_piper\Scripts\python.exe training/piper/train_ellie.py fit --config training/piper/smoke_config.yaml
+seed_everything: 20261227
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed
+  max_epochs: 1
+  limit_train_batches: 25
+  limit_val_batches: 1.0
+  num_sanity_val_steps: 0
+  log_every_n_steps: 1
+  default_root_dir: training/piper/run
+  enable_checkpointing: true
+  enable_model_summary: false
+  enable_progress_bar: true
+
+model:
+  sample_rate: 22050
+  num_speakers: 1
+  warmstart_ckpt: training/piper/base/en_US-lessac-medium.warmstart.ckpt
+  mos_metric: none
+
+data:
+  voice_name: ellie
+  csv_path: training/dataset/metadata.csv
+  audio_dir: training/dataset/wavs
+  cache_dir: training/piper/run/cache
+  config_path: training/piper/run/ellie-medium.json
+  espeak_voice: en-us
+  batch_size: 6
+  validation_split: 0.1
+  num_test_examples: 5
+  num_workers: 0
+  length_bucketing: true
+  bucket_multiplier: 32

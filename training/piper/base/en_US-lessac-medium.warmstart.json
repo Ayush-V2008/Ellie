@@ -1,0 +1,11 @@
+{
+  "source": "training\\piper\\base\\en_US-lessac-medium.ckpt",
+  "source_sha256": "ab7e5b8dab40f834b7cc58ae4ad7b7009c954b901e4ddbb784bbe11ce379a1cd",
+  "source_bytes": 845898328,
+  "warmstart": "training\\piper\\base\\en_US-lessac-medium.warmstart.ckpt",
+  "warmstart_sha256": "fd2bd704dcb729a010d841c68a7d534f3982fad91222054692e1b0b83098f813",
+  "warmstart_bytes": 281939907,
+  "tensors": 784,
+  "source_epoch": 2164,
+  "source_global_step": 1355540
+}
