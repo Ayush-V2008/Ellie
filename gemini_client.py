@@ -1,0 +1,406 @@
+"""Gemini chat client (google-genai) with a small rolling history.
+
+Only free-form chat reaches this module. Local commands never call Gemini.
+History keeps at most config.HISTORY_MAX_MESSAGES messages (user + model).
+
+The API key comes from config (environment or .env) and is never logged,
+printed or included in error messages.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import re
+import socket
+import threading
+import urllib.parse
+from collections import deque
+from typing import Any
+
+import config
+from local_commands import guard_llm_action_reply
+
+log = logging.getLogger(__name__)
+
+_PLACEHOLDER_KEYS = {"your_gemini_api_key_here", "your_api_key", "changeme"}
+_MAX_ERROR_CHARS = 600  # full error text kept for the HUD / console
+_SPOKEN_ERROR_CHARS = 220  # prefix read aloud by TTS (the HUD shows the whole error)
+
+
+class GeminiError(RuntimeError):
+    """Chat failure with a clear, sanitized message safe for the HUD and console."""
+
+    def __init__(self, message: str, spoken: str | None = None) -> None:
+        super().__init__(message)
+        # ``spoken`` is a TTS-friendly version; by default it equals the message.
+        self.spoken = spoken or message
+
+
+class GeminiNotConfiguredError(GeminiError):
+    pass
+
+
+class GeminiNetworkError(GeminiError):
+    pass
+
+
+class GeminiRequestError(GeminiError):
+    pass
+
+
+def _has_internet(host: str = "generativelanguage.googleapis.com", port: int = 443, timeout: float = 3.0) -> None:
+    """Raise OSError with the real reason if the Gemini endpoint is unreachable."""
+    with socket.create_connection((host, port), timeout=timeout):
+        return
+
+
+def _is_network_exception(exc: BaseException) -> bool:
+    """Return True if an SDK exception chain looks like a network failure."""
+    network_names = (
+        "connecterror",
+        "connecttimeout",
+        "readtimeout",
+        "writetimeout",
+        "pooltimeout",
+        "readerror",
+        "writeerror",
+        "networkerror",
+        "remoteprotocolerror",
+        "proxyerror",
+        "socketerror",
+        "dnserror",
+        "gaierror",
+    )
+    network_text = (
+        "connection error",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "getaddrinfo",
+        "network is unreachable",
+        "failed to establish a new connection",
+        "timed out",
+        "timeout",
+        "server disconnected",
+        "remote end closed connection",
+        "ssl",
+    )
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = type(cur).__name__.lower()
+        module = (type(cur).__module__ or "").lower()
+        if isinstance(cur, (ConnectionError, TimeoutError, socket.gaierror)):
+            return True
+        if any(key in name for key in network_names):
+            return True
+        if module.startswith(("httpx", "httpcore", "urllib3", "ssl", "socket", "aiohttp")):
+            if any(key in name for key in ("connect", "timeout", "network", "read", "protocol", "proxy", "ssl", "dns", "transport")):
+                return True
+        text = str(cur).lower()
+        if any(key in text for key in network_text):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def sanitize_secret(text: str, api_key: str) -> str:
+    """Remove the API key (raw or URL-encoded) and any ``key=`` query value from text."""
+    out = str(text or "")
+    if api_key:
+        out = out.replace(api_key, "[hidden]")
+        encoded = urllib.parse.quote(api_key, safe="")
+        if encoded != api_key:
+            out = out.replace(encoded, "[hidden]")
+    out = re.sub(r"(?i)([?&]key=)[^&\s'\"]+", r"\1[hidden]", out)
+    out = re.sub(r"(?i)(x-goog-api-key['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+", r"\1[hidden]", out)
+    return out
+
+
+def _load_memory_text() -> str:
+    """Read editable memory.md so updates apply on the next turn without restarting."""
+    try:
+        path = config.MEMORY_PATH
+        if not path.is_file():
+            return ""
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        if not text:
+            return ""
+        return f"Memory about the user (use naturally, do not recite):\n{text[:2000]}"
+    except Exception:
+        return ""
+
+
+def _local_context_line() -> str:
+    """Return the current local date, time, day, and timezone for Gemini."""
+    now = dt.datetime.now().astimezone()
+    hour = now.strftime("%I").lstrip("0") or "12"
+    time_str = f"{hour}:{now.strftime('%M %p')}"
+    date_str = f"{now.strftime('%A')}, {now.strftime('%B')} {now.day}, {now.year}"
+    tz_name = now.tzname() or "local time"
+    offset = now.strftime("%z")
+    offset_str = f"UTC{offset[:3]}:{offset[3:]}" if len(offset) == 5 else ""
+    tz_label = f"{tz_name} ({offset_str})" if offset_str and offset_str not in tz_name else tz_name
+    return (
+        f"Current local context: {date_str}, {time_str}, timezone {tz_label}. "
+        "Use this directly whenever the user asks about the time, date, or day."
+    )
+
+
+def _clean_reply(text: str) -> str:
+    """Keep replies speakable: one line, no markdown bullets/emphasis."""
+    cleaned = " ".join((text or "").split())
+    cleaned = re.sub(r"[*_`#]+", "", cleaned)
+    cleaned = re.sub(r"^\s*[-•]\s*", "", cleaned)
+    cleaned = cleaned.strip().strip('"').strip()
+    return cleaned
+
+
+class GeminiChat:
+    def __init__(self, api_key: str | None = None, model: str | None = None) -> None:
+        self._api_key = (config.GEMINI_API_KEY if api_key is None else api_key).strip()
+        self._model_name = model or config.GEMINI_MODEL
+        self._client: Any = None
+        self._client_lock = threading.Lock()
+        self._history: deque[dict[str, str]] = deque(maxlen=config.HISTORY_MAX_MESSAGES)
+
+    @property
+    def is_configured(self) -> bool:
+        key = self._api_key
+        return bool(key) and key.lower() not in _PLACEHOLDER_KEYS
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    def history_length(self) -> int:
+        return len(self._history)
+
+    def reset_history(self) -> None:
+        self._history.clear()
+
+    def history_messages(self) -> list[dict[str, str]]:
+        """Portable copy of rolling history for the local Ollama client."""
+        return [dict(turn) for turn in self._history]
+
+    def add_turn(self, user_text: str, reply: str) -> None:
+        """Record a non-Gemini reply (e.g. local Ollama) so context stays shared."""
+        self._history.append({"role": "user", "text": user_text})
+        self._history.append({"role": "model", "text": reply})
+
+    def _history_contents(self, types) -> list[Any]:
+        return [
+            types.Content(
+                role=turn.get("role", "user"),
+                parts=[types.Part.from_text(text=turn.get("text", ""))],
+            )
+            for turn in self._history
+        ]
+
+    def _missing_key_message(self) -> str:
+        return (
+            "Gemini API key is missing. Add GEMINI_API_KEY to the .env file to enable chat. "
+            "Local commands still work."
+        )
+
+    def _get_client(self):
+        if not self.is_configured:
+            raise GeminiNotConfiguredError(self._missing_key_message())
+        if self._client is not None:
+            return self._client
+        with self._client_lock:
+            if self._client is not None:
+                return self._client
+            try:
+                from google import genai
+                from google.genai import types
+            except Exception as exc:
+                raise GeminiNotConfiguredError(
+                    "The google-genai package is not installed. Run: pip install -r requirements.txt"
+                ) from exc
+            try:
+                options = types.HttpOptions(timeout=config.GEMINI_TIMEOUT_SECONDS * 1000)
+                self._client = genai.Client(api_key=self._api_key, http_options=options)
+            except Exception as exc:
+                raise GeminiNotConfiguredError(
+                    f"Could not initialise the Gemini client: {sanitize_secret(str(exc), self._api_key)}"
+                ) from exc
+            return self._client
+
+    def warm_up(self) -> None:
+        """Create the SDK client early so configuration/import errors surface at startup."""
+        self._get_client()
+
+    def _error_from_exception(self, exc: Exception) -> GeminiRequestError:
+        """Build a GeminiRequestError carrying the exact, sanitized API error."""
+        raw = sanitize_secret(str(exc), self._api_key).strip()
+        name = type(exc).__name__
+        detail = raw if (not raw or name in raw) else f"{name}: {raw}"
+        if not detail:
+            detail = name
+        if len(detail) > _MAX_ERROR_CHARS:
+            detail = detail[:_MAX_ERROR_CHARS].rstrip() + "..."
+        message = f"Gemini API error: {detail}"
+        # The HUD/console show ``message`` verbatim. For the voice, pull the
+        # human-readable API "message" out of the JSON-ish error when present so
+        # TTS doesn't read braces and field names aloud.
+        spoken_detail = detail
+        api_msg = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]{1,220})['\"]", detail)
+        if api_msg:
+            code = re.match(r"\s*(\d{3}\s+[A-Z_]+)", detail)
+            spoken_detail = (f"{code.group(1)}. " if code else "") + api_msg.group(1)
+        else:
+            spoken_detail = detail[:_SPOKEN_ERROR_CHARS].rstrip()
+            if len(detail) > _SPOKEN_ERROR_CHARS:
+                spoken_detail += "..."
+        spoken = f"Gemini API error. {spoken_detail}"
+        if _is_network_exception(exc):
+            return GeminiNetworkError(message, spoken=spoken)
+        return GeminiRequestError(message, spoken=spoken)
+
+    def chat(self, user_text: str) -> str:
+        """Send one chat turn with the last 6 messages of history as context."""
+        user_text = " ".join((user_text or "").split()).strip()
+        if not user_text:
+            raise GeminiRequestError("I didn't catch anything to send.")
+
+        if not self.is_configured:
+            raise GeminiNotConfiguredError(self._missing_key_message())
+
+        try:
+            _has_internet()
+        except OSError as exc:
+            detail = sanitize_secret(f"{type(exc).__name__}: {exc}", self._api_key)
+            message = f"Gemini API error: no internet connection ({detail})"
+            raise GeminiNetworkError(
+                message,
+                spoken="Gemini API error. I can't reach Gemini because there is no internet connection.",
+            ) from exc
+
+        client = self._get_client()
+        try:
+            from google.genai import types
+        except Exception as exc:  # pragma: no cover
+            raise GeminiNotConfiguredError("The google-genai package is not installed.") from exc
+
+        contents = self._history_contents(types)
+        user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
+
+        system_parts = [config.SYSTEM_PROMPT, _local_context_line()]
+        memory_text = _load_memory_text()
+        if memory_text:
+            system_parts.append(memory_text)
+        system_instruction = "\n\n".join(system_parts)
+
+        log.info("Gemini request (%s), history messages=%d", self._model_name, len(self._history))
+        try:
+            response = client.models.generate_content(
+                model=self._model_name,
+                contents=[*contents, user_content],
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    max_output_tokens=config.GEMINI_MAX_OUTPUT_TOKENS,
+                    temperature=0.9,
+                ),
+            )
+            raw_text = getattr(response, "text", None)
+        except Exception as exc:
+            error = self._error_from_exception(exc)
+            log.error("Gemini request failed: %s", str(error))
+            raise error from exc
+
+        reply = _clean_reply(raw_text or "")
+        if not reply:
+            message = "Gemini API error: the model returned an empty response."
+            log.error(message)
+            raise GeminiRequestError(message)
+        reply = guard_llm_action_reply(user_text, reply)
+
+        # Store the completed turn; the deque drops the oldest messages beyond 6.
+        self._history.append({"role": "user", "text": user_text})
+        self._history.append({"role": "model", "text": reply})
+        return reply
+
+    def chat_with_image(
+        self,
+        user_text: str,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+    ) -> str:
+        """Send a screenshot + spoken question to Gemini Vision with personality/memory."""
+        user_text = " ".join((user_text or "").split()).strip() or "What's on my screen?"
+        if not self.is_configured:
+            raise GeminiNotConfiguredError(self._missing_key_message())
+        if not image_bytes:
+            raise GeminiRequestError("I couldn't capture anything from your screen.")
+
+        try:
+            _has_internet()
+        except OSError as exc:
+            detail = sanitize_secret(f"{type(exc).__name__}: {exc}", self._api_key)
+            message = f"Gemini API error: no internet connection ({detail})"
+            raise GeminiNetworkError(
+                message,
+                spoken="I can't look at your screen right now because there's no internet.",
+            ) from exc
+
+        client = self._get_client()
+        try:
+            from google.genai import types
+        except Exception as exc:  # pragma: no cover
+            raise GeminiNotConfiguredError("The google-genai package is not installed.") from exc
+
+        system_parts = [
+            config.SYSTEM_PROMPT,
+            "You are looking at a screenshot of Ayush's screen right now. Answer his question concisely (1-2 short spoken sentences). If it shows an error or code issue, briefly explain the fix.",
+            _local_context_line(),
+        ]
+        memory_text = _load_memory_text()
+        if memory_text:
+            system_parts.append(memory_text)
+        system_instruction = "\n\n".join(system_parts)
+
+        contents = self._history_contents(types)
+        image_part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
+        text_part = types.Part.from_text(text=user_text)
+        user_content = types.Content(role="user", parts=[image_part, text_part])
+
+        log.info("Gemini vision request (%s), history messages=%d", self._model_name, len(self._history))
+        try:
+            response = client.models.generate_content(
+                model=self._model_name,
+                contents=[*contents, user_content],
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    max_output_tokens=config.GEMINI_MAX_OUTPUT_TOKENS,
+                    temperature=0.6,
+                ),
+            )
+            raw_text = getattr(response, "text", None)
+        except Exception as exc:
+            error = self._error_from_exception(exc)
+            log.error("Gemini vision request failed: %s", str(error))
+            raise error from exc
+
+        reply = _clean_reply(raw_text or "")
+        if not reply:
+            raise GeminiRequestError("I looked at your screen but didn't get a clear answer.")
+
+        # Store text-only summary in rolling history (never store raw image bytes in history).
+        self._history.append({"role": "user", "text": f"[Screen view] {user_text}"})
+        self._history.append({"role": "model", "text": reply})
+        return reply
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    chat = GeminiChat()
+    if not chat.is_configured:
+        print("GEMINI_API_KEY is not configured; copy .env.example to .env and add your key.")
+    else:
+        chat.warm_up()
+        print(f"Gemini client ready with model {chat.model_name}.")

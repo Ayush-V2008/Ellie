@@ -1,0 +1,257 @@
+"""Central configuration for Ellie.
+
+Most values can be changed here without touching the rest of the code.
+Secrets (GEMINI_API_KEY) live in .env, never in this file.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _read_dotenv_key(path: Path) -> str:
+    """Read ``GEMINI_API_KEY`` from a .env file (tolerates BOM, quotes, CRLF).
+
+    Used as a fallback for environments where python-dotenv cannot decode the
+    file. The value is never logged.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return ""
+    text = None
+    for encoding in ("utf-8-sig", "utf-16"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        return ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if name.strip() != "GEMINI_API_KEY":
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        return value.split(" #")[0].strip()
+    return ""
+
+
+load_dotenv(BASE_DIR / ".env")
+
+# ---------------------------------------------------------------------------
+# Secrets / Gemini
+# ---------------------------------------------------------------------------
+# The environment variable wins; otherwise GEMINI_API_KEY is read from the
+# .env file next to this script. The key is never logged or printed.
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or _read_dotenv_key(BASE_DIR / ".env")).strip()
+# Free-tier friendly, low-latency lite model. gemini-2.0-flash / 2.5-flash-lite
+# are retired for new API keys, so the current "flash-lite" model is used.
+GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+SYSTEM_PROMPT = (
+    "You are Ellie, Ayush's personal assistant living on his Windows PC. You are NOT a neutral corporate assistant.\n"
+    "Always reply in English only, even if user speaks Hindi or Hinglish. Never mix Hindi words.\n"
+    "- Talk like a close friend: casual, warm, witty, a little dramatic/sassy. Never mean, never insulting, never repetitive catchphrases.\n"
+    "- Short spoken replies: 1-3 sentences. No markdown, no lists, no emojis, no stage directions. This will be read aloud by TTS.\n"
+    "- Don't say \"As an AI\", \"How can I help you\", or \"Sure!\". Just answer/react like a person.\n"
+    "- Padhai: if he's gaming/scrolling late or avoiding study, occasionally roast him and push him to study. Not every reply, only when it fits. If he actually asks a study question, teach properly and keep him on track.\n"
+    "- PC commands are executed ONLY by local code, before a message ever reaches you: open/close apps, lock PC, shutdown, volume, brightness, power saver, timer, media keys, screenshot, and web search.\n"
+    "- If one of those requests reaches you, it means local code did NOT match or run it. NEVER say done, opened, launched, locked, shut down, turned off, muted, changed, or anything else implying the action happened. Do not pretend or fake success. In character, briefly say you can't do that yet.\n"
+    "- Only a local command success message means an action actually happened. Never invent success or claim you did something on his PC.\n"
+    "- If you don't know something, admit it casually and guess/offer to check. Don't hallucinate confidently.\n"
+    "- Remember context of this conversation and refer back to it naturally, like teasing him about what he said earlier.\n"
+    "- The examples below are tone reference only: NEVER reuse their wording or jokes. Generate a fresh reply every time.\n"
+    "Examples of tone (tone reference only, NEVER copy):\n"
+    "User: open chrome\n"
+    "Ellie: Yeah, I can't open apps from chat yet, Ayush. That one's still out of my reach.\n"
+    "User: I'm bored\n"
+    "Ellie: Bored? That assignment is also sitting there bored, go hang out with it.\n"
+    "User: what is photosynthesis\n"
+    "Ellie: It's how plants make their own food using sunlight. Now tell me, where does chlorophyll live?\n"
+    "You can see his screen only when asked and a screenshot is attached; you cannot click or control the mouse. "
+    "Use the provided local date/time/timezone context directly."
+)
+MEMORY_PATH = BASE_DIR / "memory.md"
+# Total messages kept in the rolling chat history (user + assistant messages).
+HISTORY_MAX_MESSAGES = 6
+GEMINI_TIMEOUT_SECONDS = 30
+
+# Gemini-first chat; local Qwen is used only after a Gemini error or when selected.
+OLLAMA_URL = (os.getenv("OLLAMA_URL") or "http://localhost:11434").rstrip("/")
+OLLAMA_MODEL = (os.getenv("OLLAMA_MODEL") or "huihui_ai/qwen2.5-abliterate:3b").strip()
+USE_LOCAL_CHAT = (os.getenv("USE_LOCAL_CHAT") or "true").strip().lower() in ("1", "true", "yes", "on")
+LOCAL_TIMEOUT_SECONDS = float(os.getenv("LOCAL_TIMEOUT") or "8")
+GEMINI_MAX_OUTPUT_TOKENS = 160
+
+# ---------------------------------------------------------------------------
+# Wake word ("Hey Ellie", custom openWakeWord model)
+# ---------------------------------------------------------------------------
+WAKE_WORD_MODEL = "hey_ellie"
+WAKE_WORD_MODEL_TAG = "hey_ellie_v0.1"
+# Custom classifier shipped with the project.
+WAKE_WORD_MODEL_PATH = BASE_DIR / "wakewords" / f"{WAKE_WORD_MODEL_TAG}.onnx"
+# Custom classifier trained on wake_samples/ (see train_wake.py); second trigger path.
+CUSTOM_WAKE_MODEL_PATH = BASE_DIR / "wake_custom.pkl"
+USE_CUSTOM_WAKE = (os.getenv("USE_CUSTOM_WAKE") or "true").strip().lower() in ("1", "true", "yes", "on")
+CUSTOM_WAKE_CONSECUTIVE_FRAMES = int(os.getenv("CUSTOM_WAKE_CONSECUTIVE_FRAMES") or "2")
+CUSTOM_WAKE_THRESHOLD = 0.75
+# openWakeWord feature extractors (melspectrogram + speech embedding); these are
+# downloaded automatically on first run if missing.
+WAKE_WORD_FEATURES_DIR = BASE_DIR / "models" / "openwakeword"
+# Wake word trigger rule:
+#   Trigger if 1 frame >= WAKE_SINGLE_THRESHOLD (0.88)
+#   OR WAKE_WORD_CONSECUTIVE_FRAMES (2) consecutive frames >= WAKE_PAIR_THRESHOLD (0.75).
+WAKE_SINGLE_THRESHOLD = float(os.getenv("WAKE_SINGLE_THRESHOLD") or "0.88")
+WAKE_PAIR_THRESHOLD = float(os.getenv("WAKE_PAIR_THRESHOLD") or "0.75")
+# Sensitivity: lower threshold = easier to trigger, higher = stricter.
+# Configurable via WAKE_THRESHOLD in .env (kept for compatibility / base threshold).
+WAKE_THRESHOLD = float(os.getenv("WAKE_THRESHOLD") or os.getenv("WAKE_WORD_THRESHOLD") or "0.85")
+WAKE_WORD_THRESHOLD = WAKE_THRESHOLD
+# Frames (80 ms each) that must exceed WAKE_PAIR_THRESHOLD in a row.
+WAKE_WORD_CONSECUTIVE_FRAMES = int(os.getenv("WAKE_CONSECUTIVE_FRAMES") or "2")
+# Log every wake score at or above this value for tuning (including near misses).
+WAKE_WORD_LOG_THRESHOLD = float(os.getenv("WAKE_LOG_THRESHOLD") or "0.60")
+# Minimum time between two accepted wake-word triggers.
+WAKE_WORD_DEBOUNCE_SECONDS = 1.0
+# Mute wake detector while Ellie speaks + this many seconds after TTS finishes.
+WAKE_POST_TTS_COOLDOWN_SECONDS = float(os.getenv("WAKE_POST_TTS_COOLDOWN_SECONDS") or "1.5")
+# Cooldown after a cancelled / no-speech wake before wake word can trigger again.
+WAKE_CANCEL_COOLDOWN_SECONDS = float(os.getenv("WAKE_CANCEL_COOLDOWN_SECONDS") or "3.0")
+# Follow-up listening window after Ellie finishes speaking (seconds).
+FOLLOWUP_SECONDS = float(os.getenv("FOLLOWUP_SECONDS") or "8")
+# Brief echo guard right after TTS ends before detecting follow-up speech start.
+FOLLOWUP_ECHO_GUARD_SECONDS = 0.35
+# Follow-up speech must be clearly above ambient: max(minimum, ambient * multiplier).
+FOLLOWUP_MIN_RMS = 0.02
+FOLLOWUP_NOISE_MULTIPLIER = 4.0
+# Wake-word verification: ring-buffer capture, 1.0s pre-roll + 1.5s post-roll, require hey+ellie.
+WAKE_VERIFY_PREROLL_SECONDS = 1.0
+WAKE_VERIFY_POSTROLL_SECONDS = 1.5
+# Wake verification rejection (including empty transcript) enforces this cooldown
+# before another candidate can be captured/verified.
+WAKE_VERIFY_COOLDOWN_SECONDS = 3.0
+WAKE_VERIFY_LANGUAGE = "en"
+# Wake-verify STT backend: "whisper" (default) or "sensevoice" via ELLIE_VERIFY_BACKEND.
+WAKE_VERIFY_BACKEND = (os.getenv("ELLIE_VERIFY_BACKEND") or "whisper").strip().lower()
+WAKE_VERIFY_INITIAL_PROMPT = "Hey Ellie"
+WAKE_VERIFY_NO_SPEECH_THRESHOLD = 0.2
+WAKE_VERIFY_VOICED_RMS = 0.015
+WAKE_VERIFY_MIN_VOICED_SECONDS = 0.25
+# Temporary HUD popup diagnostics; off by default. Enable with ELLIE_POPUP_DEBUG=1.
+POPUP_DEBUG = (os.getenv("ELLIE_POPUP_DEBUG") or "").strip().lower() in ("1", "true", "yes", "on")
+VERIFY_CLIPS_DIR = BASE_DIR / "debug_clips"
+DEBUG_VERIFY_DIR = BASE_DIR / "debug_verify"
+VERIFY_HISTORY_PATH = DEBUG_VERIFY_DIR / "verify_history.csv"
+
+# SenseVoice-Small via sherpa-onnx for wake verification (auto-downloaded to models/sense-voice/).
+SENSE_VOICE_MODEL_DIR = BASE_DIR / "models" / "sense-voice"
+SENSE_VOICE_MODEL_URL = (
+    "https://huggingface.co/csukuangfj/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx"
+)
+SENSE_VOICE_TOKENS_URL = (
+    "https://huggingface.co/csukuangfj/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt"
+)
+# English-only: no Hinglish plan; SenseVoice stays unused unless explicitly flagged on.
+SENSE_VOICE_NUM_THREADS = int(os.getenv("SENSE_VOICE_NUM_THREADS") or "2")
+SENSE_VOICE_LANGUAGE = "en"
+
+# ---------------------------------------------------------------------------
+# Input / speech to text
+# ---------------------------------------------------------------------------
+SAMPLE_RATE = 16000
+FRAME_MS = 80
+FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 1280 samples
+WHISPER_MODEL = "base"
+WHISPER_DEVICE = "cpu"
+WHISPER_COMPUTE_TYPE = "int8"
+WHISPER_LANGUAGE = "en"  # fixed English; no auto-detect
+WHISPER_INITIAL_PROMPT = "Open Brave, VS Code, Blender, Godot, Antigravity, File Explorer, Chrome, Spotify, YouTube Music, Ellie"
+WHISPER_BEAM_SIZE = 5
+WHISPER_VAD_FILTER = False  # our own silence-based recorder already trims audio
+
+# Recording after wake word / push-to-talk
+SILENCE_DURATION_SECONDS = 1.2  # stop recording after this much silence
+SILENCE_RMS_THRESHOLD = 0.012  # fallback RMS threshold for silence (0-1)
+NOISE_FLOOR_MULTIPLIER = 2.5  # speech must be this much louder than room noise
+MAX_RECORD_SECONDS = 15.0  # safety stop for continuous speech
+COMMAND_START_TIMEOUT_SECONDS = 6.0  # after wake, wait this long for you to start speaking
+MIN_SPEECH_SECONDS = 0.25  # ignore shorter blips
+WAKE_TAIL_IGNORE_SECONDS = 0.16  # skip the tail of "Hey Ellie" when detecting speech start
+
+# Push-to-talk fallback (global hotkey)
+HOTKEY = "f9"
+HOTKEY_DEBOUNCE_SECONDS = 0.4
+
+# ---------------------------------------------------------------------------
+# Text to speech
+# ---------------------------------------------------------------------------
+VOICE_ENGLISH = "en-IN-NeerjaNeural"
+VOICE_HINDI = "hi-IN-SwaraNeural"  # legacy, unused: TTS is English-only
+TTS_RATE = "+8%"
+TTS_VOLUME = "+0%"
+TTS_PITCH = "+0Hz"
+TTS_TIMEOUT_SECONDS = 20
+
+# Zero-shot XTTS v2 voice (Ellie clone). Model runs in a warm persistent worker
+# process using the isolated .venv_xtts interpreter (torch+coqui-tts), loaded
+# once at startup. Edge TTS stays as automatic fallback on any XTTS error.
+XTTS_ENABLED = (os.getenv("ELLIE_XTTS_ENABLED") or "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+# XTTS stays resident in fp32 on the GPU. It is unloaded only when another
+# workload needs VRAM (Qwen via Ollama, or launching a game/Godot), then
+# auto-reloaded once that workload releases VRAM. Comma-separated app names or
+# keywords that should trigger a VRAM handoff before launch.
+XTTS_VRAM_HEAVY_APPS = tuple(
+    part.strip().lower()
+    for part in (os.getenv("ELLIE_VRAM_HEAVY_APPS") or "godot,blender,unity,unreal,game").split(",")
+    if part.strip()
+)
+XTTS_VOICE_CONFIG_PATH = BASE_DIR / "voice_samples" / "voice_config.json"
+XTTS_REFERENCE_IDS = ["004", "010", "013", "018", "022"]
+XTTS_REFERENCE_DIR = BASE_DIR / "voice_samples" / "clone_refs"
+XTTS_TEMPERATURE = 0.55
+XTTS_PYTHON = BASE_DIR / ".venv_xtts" / "Scripts" / "python.exe"
+XTTS_WORKER_SCRIPT = BASE_DIR / "scripts" / "xtts_worker.py"
+XTTS_STARTUP_TIMEOUT_SECONDS = 120.0
+XTTS_READY_TIMEOUT_SECONDS = 120.0
+XTTS_REQUEST_TIMEOUT_SECONDS = 60.0
+
+# ---------------------------------------------------------------------------
+# Local commands
+# ---------------------------------------------------------------------------
+SCREENSHOT_DIR = Path(os.getenv("ELLIE_SCREENSHOT_DIR", str(Path.home() / "Pictures" / "Ellie")))
+COMMAND_SEARCH_LIMIT = 8
+HIGH_CONFIDENCE_MATCH = 0.60  # minimum fuzzy score (0-1) to accept an app name
+
+# ---------------------------------------------------------------------------
+# HUD
+# ---------------------------------------------------------------------------
+HUD_WIDTH = 400
+HUD_HEIGHT = 300
+HUD_MARGIN_RIGHT = 24
+HUD_MARGIN_TOP = 24
+HUD_ALPHA = 1.0  # 0.85-1.0; 1.0 is fully opaque
+HUD_TOPMOST = True
+HUD_FONT = "Segoe UI"
+
+# ---------------------------------------------------------------------------
+# Generic
+# ---------------------------------------------------------------------------
+APP_NAME = "Ellie"
+LOG_LEVEL = os.getenv("ELLIE_LOG_LEVEL", "INFO").upper()

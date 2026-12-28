@@ -1,0 +1,26 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv_xtts/
+venv/
+
+# Downloaded models / caches
+models/
+.cache/
+.pytest_cache/
+*.tmp
+*.log
+
+# Dataset generation scratch directories
+_raw/
+_work/
+
+# Local model / audio artifacts
+*.onnx
+*.pth
+*.pt

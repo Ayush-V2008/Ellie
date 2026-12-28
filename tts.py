@@ -1,0 +1,1010 @@
+"""Text-to-speech for Ellie: warm XTTS v2 voice clone, Edge TTS fallback.
+
+The zero-shot XTTS v2 model is configured by ``voice_samples/voice_config.json``
+(references 004, 010, 013, 018, 022; temperature 0.55). It runs in a persistent
+worker process under the isolated ``.venv_xtts`` interpreter, loaded once at
+startup and kept warm for the life of Ellie. Replies are split into sentences,
+each sentence is generated with a fresh random seed and played sequentially.
+
+If XTTS fails for any reason (worker not ready, model error, generation error),
+the error is reported to the UI callback and the remaining text is spoken with
+Edge TTS (``en-IN-NeerjaNeural``). ``stop()`` can be called from any thread
+(the wake-word listener uses it to interrupt Ellie mid-sentence).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import json
+import logging
+import os
+import queue
+import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Callable
+
+import config
+
+log = logging.getLogger(__name__)
+
+
+# English-only TTS: always use the English voice regardless of reply text.
+def detect_speech_language(text: str) -> str:
+    """Kept for compatibility; English-only mode always returns ``'en'``."""
+    return "en"
+
+
+def voice_for_text(text: str) -> str:
+    return config.VOICE_ENGLISH
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split reply text into sentences for sequential synthesis.
+
+    Sentence-ending punctuation runs (``.``/``!``/``?``, including ``...``) plus
+    optional closing quotes/brackets end a sentence when followed by whitespace
+    or end of text. Decimal numbers such as ``3.5`` are not split.
+    """
+    clean = " ".join((text or "").split()).strip()
+    if not clean:
+        return []
+    parts: list[str] = []
+    start = 0
+    i = 0
+    n = len(clean)
+    closing = "\"')]}”’"
+    while i < n:
+        ch = clean[i]
+        if ch in ".!?":
+            j = i + 1
+            while j < n and clean[j] in ".!?":
+                j += 1
+            while j < n and clean[j] in closing:
+                j += 1
+            if j >= n:
+                i = j
+                continue
+            if clean[j].isspace():
+                # Decimal like "3.5" never has whitespace right after the dot,
+                # but guard independently in case of odd spacing.
+                if ch == "." and i > 0 and clean[i - 1].isdigit() and j < n and clean[j].isdigit():
+                    i += 1
+                    continue
+                segment = clean[start:j].strip()
+                if segment:
+                    parts.append(segment)
+                while j < n and clean[j].isspace():
+                    j += 1
+                start = j
+                i = j
+                continue
+        i += 1
+    tail = clean[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts or [clean]
+
+
+class TTSError(RuntimeError):
+    """Speech output failed; message is safe to print/display."""
+
+
+class XTTSUnavailable(RuntimeError):
+    """XTTS synthesis failed; the caller should fall back to Edge TTS."""
+
+
+class _XTTSWorker:
+    """Parent-side handle for the persistent XTTS worker subprocess."""
+
+    def __init__(self, python_exe: Path, script: Path, args: list[str], cwd: Path) -> None:
+        self._python_exe = python_exe
+        self._script = script
+        self._args = list(args)
+        self._cwd = cwd
+        self._responses: "queue.Queue[dict]" = queue.Queue()
+        self._stderr_tail: "collections.deque[str]" = collections.deque(maxlen=12)
+        self._request_lock = threading.Lock()
+        self._close_lock = threading.Lock()
+        self._next_id = 0
+        self._closed = False
+        self.proc: subprocess.Popen[str] | None = None
+        self.info: dict = {}
+
+    # ----------------------------------------------------------- diagnostics
+    def _stderr_hint(self, max_lines: int = 2) -> str:
+        lines = [line for line in list(self._stderr_tail)[-max_lines:] if line]
+        if not lines:
+            return ""
+        hint = " | ".join(lines)
+        return f" [stderr: {hint[:280]}]"
+
+    # -------------------------------------------------------------- threads
+    def _read_stdout(self) -> None:
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            self._responses.put({"event": "eof"})
+            return
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    log.debug("XTTS worker non-JSON stdout: %s", line[:300])
+                    continue
+                if isinstance(msg, dict):
+                    self._responses.put(msg)
+        except Exception as exc:  # noqa: BLE001
+            if not self._closed:
+                log.debug("XTTS worker stdout reader ended: %s", exc)
+        finally:
+            self._responses.put({"event": "eof"})
+
+    def _read_stderr(self) -> None:
+        proc = self.proc
+        if proc is None or proc.stderr is None:
+            return
+        try:
+            for line in proc.stderr:
+                text = line.rstrip()
+                if not text:
+                    continue
+                self._stderr_tail.append(text)
+                log.debug("XTTS worker: %s", text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---------------------------------------------------------------- start
+    def start(self, timeout: float) -> None:
+        env = os.environ.copy()
+        env["COQUI_TOS_AGREED"] = "1"
+        env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        env.setdefault("TOKENIZERS_PARALLELISM", "false")
+        cmd = [str(self._python_exe), str(self._script), *self._args]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        self.proc = subprocess.Popen(
+            cmd,
+            cwd=str(self._cwd),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=flags,
+        )
+        threading.Thread(target=self._read_stdout, name="xtts-stdout", daemon=True).start()
+        threading.Thread(target=self._read_stderr, name="xtts-stderr", daemon=True).start()
+
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise XTTSUnavailable(
+                    f"XTTS worker startup timed out after {float(timeout):.0f}s{self._stderr_hint()}"
+                )
+            try:
+                msg = self._responses.get(timeout=min(remaining, 0.25))
+            except queue.Empty:
+                if self.proc is not None and self.proc.poll() is not None and self._responses.empty():
+                    code = self.proc.returncode
+                    self.close()
+                    raise XTTSUnavailable(
+                        f"XTTS worker exited during startup (code {code}){self._stderr_hint()}"
+                    )
+                continue
+            event = msg.get("event")
+            if event == "ready":
+                self.info = dict(msg)
+                return
+            if event == "startup_error":
+                detail = f"{msg.get('error_type', 'Error')}: {msg.get('error', 'startup failed')}"
+                self.close()
+                raise XTTSUnavailable(detail)
+            if event == "eof":
+                self.close()
+                raise XTTSUnavailable(f"XTTS worker exited during startup{self._stderr_hint()}")
+
+    # ---------------------------------------------------------------- synth
+    def synth(self, text: str, out_path: Path, seed: int, timeout: float) -> dict:
+        with self._request_lock:
+            if self._closed or self.proc is None or self.proc.poll() is not None:
+                raise XTTSUnavailable("XTTS worker is not running")
+            if self.proc.stdin is None:
+                raise XTTSUnavailable("XTTS worker stdin is unavailable")
+            self._next_id += 1
+            req_id = self._next_id
+            payload = {
+                "cmd": "synth",
+                "id": req_id,
+                "text": text,
+                "out_path": str(out_path),
+                "seed": int(seed),
+            }
+            try:
+                self.proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
+                self.proc.stdin.flush()
+            except Exception as exc:  # noqa: BLE001
+                raise XTTSUnavailable(f"XTTS worker write failed: {type(exc).__name__}: {exc}") from exc
+
+            deadline = time.monotonic() + float(timeout)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise XTTSUnavailable(f"XTTS generation timed out after {float(timeout):.0f}s")
+                try:
+                    msg = self._responses.get(timeout=min(remaining, 0.25))
+                except queue.Empty:
+                    if self.proc.poll() is not None and self._responses.empty():
+                        code = self.proc.returncode
+                        raise XTTSUnavailable(
+                            f"XTTS worker exited during generation (code {code}){self._stderr_hint()}"
+                        )
+                    continue
+                if msg.get("event") == "eof":
+                    raise XTTSUnavailable(f"XTTS worker exited during generation{self._stderr_hint()}")
+                if msg.get("id") != req_id:
+                    continue
+                if not msg.get("ok"):
+                    detail = f"{msg.get('error_type', 'Error')}: {msg.get('error', 'generation failed')}"
+                    raise XTTSUnavailable(f"{detail}{self._stderr_hint()}")
+                return msg
+
+    # ---------------------------------------------------------------- close
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed and self.proc is None:
+                return
+            self._closed = True
+            proc = self.proc
+            self.proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
+                    proc.stdin.flush()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except Exception:  # noqa: BLE001
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3.0)
+                    except Exception:  # noqa: BLE001
+                        try:
+                            proc.kill()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            proc.wait(timeout=2.0)
+                        except Exception:  # noqa: BLE001
+                            pass
+        except Exception:  # noqa: BLE001
+            pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class TTSPlayer:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._epoch = 0
+        self._stop_event = threading.Event()
+        self._playing = False
+        self._pygame = None
+        self._mixer_ready = False
+        self._closed = False
+        self._temp_dir = Path(tempfile.mkdtemp(prefix="ellie_tts_"))
+
+        # XTTS state: idle -> loading -> ready | failed
+        self._xtts_enabled = bool(getattr(config, "XTTS_ENABLED", True))
+        self._xtts_state = "idle"
+        self._xtts_error: str | None = None
+        self._xtts_info: dict = {}
+        self._xtts_worker: _XTTSWorker | None = None
+        self._xtts_ready_event = threading.Event()
+        self._xtts_thread: threading.Thread | None = None
+        self._error_listener: Callable[[str], None] | None = None
+        self.last_stats: dict = {}
+        self._xtts_loaded_once = False
+        self._xtts_reload_pending = False
+        self._xtts_load_gen = 0
+        self._xtts_busy = 0
+        # Reasons another workload currently needs VRAM (e.g. "qwen", "app:godot").
+        self._vram_holders: set[str] = set()
+
+    # -------------------------------------------------------------- control
+    @property
+    def epoch(self) -> int:
+        """Increment every time stop() is called. Used to cancel stale replies."""
+        with self._lock:
+            return self._epoch
+
+    @property
+    def xtts_info(self) -> dict:
+        with self._lock:
+            return dict(self._xtts_info)
+
+    def set_error_listener(self, callback: Callable[[str], None] | None) -> None:
+        """Register a UI callback invoked when XTTS fails and Edge TTS is used."""
+        self._error_listener = callback
+
+    def _notify_engine_error(self, message: str) -> None:
+        callback = self._error_listener
+        if callback is None:
+            return
+        try:
+            callback(message)
+        except Exception:  # noqa: BLE001
+            log.debug("TTS error listener failed", exc_info=True)
+
+    def stop(self) -> None:
+        """Interrupt synthesis or playback. Safe to call from any thread."""
+        with self._lock:
+            self._epoch += 1
+            self._stop_event.set()
+            self._stop_event = threading.Event()
+            was_playing = self._playing
+        if was_playing:
+            self._mixer_stop()
+
+    def _mixer_stop(self) -> None:
+        pygame = self._pygame
+        if pygame is None:
+            return
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _detach_worker_locked(self) -> _XTTSWorker | None:
+        """Detach the current XTTS worker (caller holds self._lock)."""
+        worker = self._xtts_worker
+        self._xtts_worker = None
+        self._xtts_state = "idle"
+        # Wake any speak() waiting on this load; it will re-check state and see idle.
+        self._xtts_ready_event.set()
+        self._xtts_info = {}
+        self._xtts_thread = None
+        return worker
+
+    def unload_xtts(self) -> None:
+        """Manually close the XTTS worker and free VRAM (no auto-reload)."""
+        worker: _XTTSWorker | None = None
+        with self._lock:
+            self._xtts_load_gen += 1
+            self._xtts_reload_pending = False
+            worker = self._detach_worker_locked()
+        if worker is not None:
+            log.info("Unloading XTTS worker.")
+            worker.close()
+
+    def acquire_vram(self, reason: str) -> bool:
+        """Yield XTTS's VRAM to another workload (Qwen, Godot/game).
+
+        Registers ``reason`` as a VRAM holder. If XTTS is ready and idle it is
+        unloaded immediately; if it is mid-speech the unload happens at the end
+        of the current reply. XTTS will stay unloaded (Edge TTS fallback is used
+        for any speech) until every holder calls :meth:`release_vram`.
+        """
+        reason = str(reason or "gpu").strip() or "gpu"
+        worker: _XTTSWorker | None = None
+        aborted_loading = False
+        with self._lock:
+            self._vram_holders.add(reason)
+            if self._closed or not self._xtts_enabled:
+                return False
+            if self._xtts_state == "loading":
+                # Cancel the in-flight load; the startup thread will discard its
+                # result because the generation no longer matches.
+                self._xtts_reload_pending = True
+                self._xtts_load_gen += 1
+                worker = self._detach_worker_locked()
+                aborted_loading = True
+            elif self._xtts_state == "ready":
+                self._xtts_reload_pending = True
+                if self._xtts_busy > 0 or self._playing:
+                    # Deferred until speak() finishes; the holder is recorded.
+                    log.info("XTTS will be unloaded after speech for %s.", reason)
+                    return False
+                self._xtts_load_gen += 1
+                worker = self._detach_worker_locked()
+            else:
+                return False
+        if worker is not None:
+            before = self.get_vram_mib()
+            log.info(
+                "Releasing XTTS VRAM for %s (%s)...",
+                reason,
+                "aborting in-flight load" if aborted_loading else "unloading worker",
+            )
+            worker.close()
+            after = self.get_vram_mib()
+            if before or after:
+                log.info("VRAM after XTTS release for %s: %.0f -> %.0f MiB.", reason, before, after)
+        return True
+
+    def release_vram(self, reason: str) -> bool:
+        """Release a VRAM hold; auto-reload XTTS once no holders remain."""
+        reason = str(reason or "gpu").strip() or "gpu"
+        should_reload = False
+        with self._lock:
+            if reason not in self._vram_holders:
+                return False
+            self._vram_holders.discard(reason)
+            if self._vram_holders or self._closed or not self._xtts_enabled:
+                return False
+            should_reload = self._xtts_reload_pending and self._xtts_state == "idle"
+        if should_reload:
+            log.info("VRAM released by %s; auto-reloading XTTS.", reason)
+            self.preload()
+            return True
+        return False
+
+    @property
+    def vram_holders(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(sorted(self._vram_holders))
+
+    def get_vram_mib(self) -> float:
+        """Return current GPU VRAM usage in MiB via nvidia-smi, or 0.0 if failed."""
+        try:
+            import subprocess
+            res = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                encoding="utf-8",
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            return float(res.strip())
+        except Exception:
+            return 0.0
+
+    # -------------------------------------------------------------- XTTS warm
+    def preload(self) -> None:
+        """Start loading the XTTS fp32 worker once in the background (idempotent)."""
+        if not self._xtts_enabled:
+            return
+        thread: threading.Thread | None = None
+        with self._lock:
+            if self._closed or self._xtts_state != "idle":
+                return
+            if self._vram_holders:
+                self._xtts_reload_pending = True
+                log.info(
+                    "XTTS preload deferred; VRAM reserved for %s.",
+                    ", ".join(sorted(self._vram_holders)),
+                )
+                return
+            self._xtts_state = "loading"
+            self._xtts_error = None
+            self._xtts_ready_event.clear()
+            self._xtts_load_gen += 1
+            gen = self._xtts_load_gen
+            thread = threading.Thread(
+                target=self._xtts_start_worker, args=(gen,), name="ellie-xtts-preload", daemon=True
+            )
+            self._xtts_thread = thread
+        thread.start()
+
+    def _xtts_start_worker(self, gen: int) -> None:
+        started = time.perf_counter()
+        candidate: _XTTSWorker | None = None
+        failure: str | None = None
+        info: dict = {}
+        with self._lock:
+            was_reload = bool(self._xtts_reload_pending and self._xtts_loaded_once)
+        try:
+            python_exe = Path(config.XTTS_PYTHON)
+            script = Path(config.XTTS_WORKER_SCRIPT)
+            config_path = Path(config.XTTS_VOICE_CONFIG_PATH)
+            refs_dir = Path(config.XTTS_REFERENCE_DIR)
+            if not python_exe.is_file():
+                raise FileNotFoundError(f"XTTS python not found: {python_exe}")
+            if not script.is_file():
+                raise FileNotFoundError(f"XTTS worker script not found: {script}")
+            if not config_path.is_file():
+                raise FileNotFoundError(f"XTTS voice config not found: {config_path}")
+            for ref_id in config.XTTS_REFERENCE_IDS:
+                ref_file = refs_dir / f"ref_{ref_id}.wav"
+                if not ref_file.is_file():
+                    raise FileNotFoundError(f"XTTS reference not found: {ref_file}")
+            args = [
+                "--config",
+                str(config_path),
+                "--refs",
+                ",".join(config.XTTS_REFERENCE_IDS),
+                "--refs-dir",
+                str(refs_dir),
+                "--temperature",
+                str(config.XTTS_TEMPERATURE),
+                "--device",
+                "cuda",
+            ]
+            candidate = _XTTSWorker(python_exe, script, args, Path(config.BASE_DIR))
+            with self._lock:
+                if self._closed or gen != self._xtts_load_gen or self._xtts_state != "loading":
+                    raise XTTSUnavailable("startup cancelled")
+                self._xtts_worker = candidate
+            candidate.start(timeout=float(config.XTTS_STARTUP_TIMEOUT_SECONDS))
+            info = dict(candidate.info)
+            info["startup_seconds"] = round(time.perf_counter() - started, 2)
+            info["was_reload"] = was_reload
+        except Exception as exc:  # noqa: BLE001
+            failure = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, XTTSUnavailable):
+                failure = str(exc)
+
+        closed = False
+        stale = False
+        with self._lock:
+            closed = self._closed
+            stale = gen != self._xtts_load_gen or self._xtts_state != "loading"
+            if failure is None and not closed and not stale and candidate is not None:
+                self._xtts_worker = candidate
+                self._xtts_info = info
+                self._xtts_state = "ready"
+                self._xtts_error = None
+                self._xtts_loaded_once = True
+                self._xtts_reload_pending = False
+            elif not stale:
+                self._xtts_state = "failed"
+                self._xtts_error = failure or "XTTS unavailable"
+                self._xtts_reload_pending = False
+                if self._xtts_worker is candidate:
+                    self._xtts_worker = None
+            if not stale or closed:
+                self._xtts_ready_event.set()
+        if stale:
+            if candidate is not None:
+                try:
+                    candidate.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            log.debug("Discarding stale XTTS startup result: %s", failure or "ok")
+            return
+        if failure is not None or closed:
+            if candidate is not None:
+                try:
+                    candidate.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if not closed:
+                reason = failure or "XTTS unavailable"
+                log.error("XTTS unavailable: %s - falling back to Edge TTS.", reason)
+                self._notify_engine_error(f"XTTS unavailable: {reason} - using Edge TTS")
+            else:
+                log.debug("XTTS startup cancelled during shutdown: %s", failure)
+        elif info.get("was_reload"):
+            log.info(
+                "XTTS voice reloaded in %.2fs (model load=%ss, conditioning=%ss, refs=%s, temp=%s, peak=%s MiB).",
+                info.get("startup_seconds"),
+                info.get("model_load_seconds"),
+                info.get("conditioning_seconds"),
+                info.get("references"),
+                info.get("temperature"),
+                info.get("vram_peak_allocated_mib"),
+            )
+        else:
+            log.info(
+                "XTTS voice ready in %.2fs (model load=%ss, conditioning=%ss, refs=%s, temp=%s, peak=%s MiB).",
+                info.get("startup_seconds"),
+                info.get("model_load_seconds"),
+                info.get("conditioning_seconds"),
+                info.get("references"),
+                info.get("temperature"),
+                info.get("vram_peak_allocated_mib"),
+            )
+
+    def _ensure_xtts_ready(self) -> _XTTSWorker:
+        if not self._xtts_enabled:
+            raise XTTSUnavailable("XTTS is disabled")
+        with self._lock:
+            if self._closed:
+                raise XTTSUnavailable("Speech output is closed")
+            if self._vram_holders:
+                raise XTTSUnavailable(
+                    "VRAM is reserved for " + ", ".join(sorted(self._vram_holders))
+                )
+            state = self._xtts_state
+        if state == "idle":
+            self.preload()
+        with self._lock:
+            if self._xtts_state == "idle":
+                raise XTTSUnavailable(
+                    "XTTS load deferred; VRAM is reserved for "
+                    + ", ".join(sorted(self._vram_holders))
+                )
+        if not self._xtts_ready_event.wait(timeout=float(config.XTTS_READY_TIMEOUT_SECONDS)):
+            raise XTTSUnavailable(
+                f"XTTS was not ready after {float(config.XTTS_READY_TIMEOUT_SECONDS):.0f}s"
+            )
+        with self._lock:
+            if self._closed:
+                raise XTTSUnavailable("Speech output is closed")
+            if self._xtts_state == "ready" and self._xtts_worker is not None:
+                return self._xtts_worker
+            raise XTTSUnavailable(self._xtts_error or "XTTS unavailable")
+
+    def _fail_xtts(self, reason: str) -> None:
+        worker: _XTTSWorker | None
+        with self._lock:
+            worker = self._xtts_worker
+            self._xtts_worker = None
+            self._xtts_state = "failed"
+            self._xtts_error = reason
+            self._xtts_reload_pending = False
+            self._xtts_load_gen += 1
+            self._xtts_ready_event.set()
+        if worker is not None:
+            log.warning("Stopping XTTS worker after error: %s", reason)
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _xtts_synth(self, worker: _XTTSWorker, sentence: str, out_path: Path, seed: int) -> dict:
+        try:
+            result = worker.synth(
+                sentence,
+                out_path,
+                seed,
+                timeout=float(config.XTTS_REQUEST_TIMEOUT_SECONDS),
+            )
+            if not out_path.is_file() or out_path.stat().st_size == 0:
+                raise XTTSUnavailable("XTTS returned no audio")
+            return result
+        except XTTSUnavailable as exc:
+            reason = str(exc) or "XTTS synthesis failed"
+            self._fail_xtts(reason)
+            raise XTTSUnavailable(reason) from exc
+        except Exception as exc:  # noqa: BLE001
+            reason = f"{type(exc).__name__}: {exc}"
+            self._fail_xtts(reason)
+            raise XTTSUnavailable(reason) from exc
+
+    # --------------------------------------------------------------- pygame
+    def _ensure_mixer(self):
+        with self._lock:
+            if self._closed:
+                raise TTSError("Speech output is closed.")
+            if self._mixer_ready and self._pygame is not None:
+                return self._pygame
+            os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+            try:
+                import pygame  # noqa: WPS433 - lazy import keeps errors local
+            except Exception as exc:
+                raise TTSError(
+                    "The pygame package is not installed. Run: pip install -r requirements.txt"
+                ) from exc
+            try:
+                if not pygame.mixer.get_init():
+                    pygame.mixer.init(frequency=24000, size=-16, channels=1, buffer=512)
+            except Exception as exc:
+                raise TTSError(f"Audio output could not be initialised: {exc}") from exc
+            self._pygame = pygame
+            self._mixer_ready = True
+            return pygame
+
+    def _play_file(self, path: Path, stop_event: threading.Event, on_start: Callable[[], None] | None = None) -> bool:
+        """Play a synthesized audio file to completion. False if interrupted."""
+        pygame = self._ensure_mixer()
+        with self._lock:
+            if stop_event.is_set() or self._closed:
+                return False
+            try:
+                pygame.mixer.music.stop()
+                pygame.mixer.music.unload()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                pygame.mixer.music.load(str(path))
+                pygame.mixer.music.play()
+                self._playing = True
+            except Exception as exc:  # noqa: BLE001
+                self._playing = False
+                raise TTSError(f"Audio playback failed: {exc}") from exc
+
+        if on_start is not None:
+            try:
+                on_start()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            while not stop_event.is_set():
+                if not pygame.mixer.music.get_busy():
+                    break
+                if stop_event.wait(0.025):
+                    break
+        finally:
+            with self._lock:
+                self._playing = False
+            try:
+                if self._pygame is not None and self._pygame.mixer.get_init():
+                    self._pygame.mixer.music.unload()
+            except Exception:  # noqa: BLE001
+                pass
+        return not stop_event.is_set()
+
+    # ------------------------------------------------------ Edge fallback
+    @staticmethod
+    async def _synthesize(text: str, voice: str, path: Path) -> None:
+        import edge_tts
+
+        communicate = edge_tts.Communicate(
+            text,
+            voice,
+            rate=config.TTS_RATE,
+            volume=config.TTS_VOLUME,
+            pitch=config.TTS_PITCH,
+        )
+        await communicate.save(str(path))
+
+    def _make_audio(self, text: str, voice: str, path: Path, stop_event: threading.Event) -> bool:
+        """Download Edge speech to ``path``. Returns False if interrupted."""
+        try:
+            import edge_tts  # noqa: F401
+        except Exception as exc:
+            raise TTSError(
+                "The edge-tts package is not installed. Run: pip install -r requirements.txt"
+            ) from exc
+        if stop_event.is_set():
+            return False
+        try:
+            asyncio.run(asyncio.wait_for(self._synthesize(text, voice, path), timeout=config.TTS_TIMEOUT_SECONDS))
+        except asyncio.TimeoutError as exc:
+            raise TTSError("Text to speech timed out. Please check your internet connection.") from exc
+        except Exception as exc:
+            if stop_event.is_set():
+                return False
+            message = str(exc) or exc.__class__.__name__
+            lower = message.lower()
+            if any(token in lower for token in ("connect", "dns", "network", "timeout", "timed out", "ssl", "socket", "unreachable")):
+                raise TTSError(
+                    "Text to speech needs internet, but edge-tts could not connect. "
+                    "Check your internet connection."
+                ) from exc
+            raise TTSError(f"Text to speech failed: {message[:160]}") from exc
+        if stop_event.is_set():
+            return False
+        if not path.exists() or path.stat().st_size == 0:
+            raise TTSError("Text to speech returned no audio.")
+        return True
+
+    # ----------------------------------------------------------------- speak
+    def speak(self, text: str, expected_epoch: int | None = None, voice: str | None = None) -> bool:
+        """Synthesize and play ``text``.
+
+        Returns True when playback completed, False when it was interrupted.
+        Raises TTSError on synthesis / audio-device failure.
+
+        ``expected_epoch`` lets the caller cancel a stale reply: if stop() was
+        called after the caller captured ``tts.epoch``, nothing is spoken.
+        """
+        clean = " ".join((text or "").split()).strip()
+        if not clean:
+            self.last_stats = {"text": "", "engine": None, "sentences": [], "completed": False}
+            return False
+
+        with self._lock:
+            if self._closed:
+                return False
+            if expected_epoch is not None and expected_epoch != self._epoch:
+                return False
+            stop_event = self._stop_event
+
+        start = time.perf_counter()
+        sentences = split_sentences(clean)
+        stats: dict = {
+            "text": clean,
+            "engine": "xtts" if self._xtts_enabled else "edge",
+            "sentences": [],
+            "xtts_error": None,
+            "first_audio_seconds": None,
+            "total_seconds": None,
+            "completed": False,
+        }
+        completed = False
+        next_index = 0
+
+        def mark_audio_start() -> None:
+            if stats["first_audio_seconds"] is None:
+                stats["first_audio_seconds"] = round(time.perf_counter() - start, 3)
+
+        def apply_xtts_info(info: dict) -> None:
+            stats["model_load_seconds"] = info.get("model_load_seconds")
+            stats["conditioning_seconds"] = info.get("conditioning_seconds")
+            if info.get("was_reload"):
+                stats["xtts_reload_seconds"] = info.get("startup_seconds")
+            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                value = info.get(key)
+                if value is not None:
+                    stats[key] = value
+
+        try:
+            if self._xtts_enabled:
+                with self._lock:
+                    self._xtts_busy += 1
+                try:
+                    try:
+                        worker = self._ensure_xtts_ready()
+                        info = dict(worker.info)
+                        apply_xtts_info(info)
+                        if info.get("was_reload"):
+                            log.info(
+                                "XTTS reloaded on demand in %.2fs before speech (model load=%ss, peak=%s MiB).",
+                                time.perf_counter() - start,
+                                info.get("model_load_seconds"),
+                                info.get("vram_peak_allocated_mib"),
+                            )
+
+                        while next_index < len(sentences):
+                            if stop_event.is_set() or self._closed:
+                                return False
+                            sentence = sentences[next_index]
+                            seed = secrets.randbelow(2**31 - 1) + 1
+                            out_path = self._temp_dir / f"xtts_{os.getpid()}_{uuid.uuid4().hex}.wav"
+                            t_gen = time.perf_counter()
+                            try:
+                                result = self._xtts_synth(worker, sentence, out_path, seed)
+                            except XTTSUnavailable:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                raise
+                            gen_seconds = time.perf_counter() - t_gen
+                            entry = {
+                                "text": sentence,
+                                "engine": "xtts",
+                                "seed": seed,
+                                "temperature": result.get("temperature"),
+                                "generate_seconds": round(gen_seconds, 3),
+                                "synth_seconds": result.get("seconds"),
+                                "audio_seconds": result.get("audio_seconds"),
+                            }
+                            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                                value = result.get(key)
+                                if value is not None:
+                                    entry[key] = value
+                                    prev = stats.get(key)
+                                    stats[key] = value if prev is None else max(prev, value)
+                            stats["sentences"].append(entry)
+                            try:
+                                if stop_event.is_set() or self._closed:
+                                    return False
+                                if not self._play_file(out_path, stop_event, mark_audio_start):
+                                    return False
+                            finally:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                            next_index += 1
+                        stats["engine"] = "xtts"
+                        completed = True
+                    except XTTSUnavailable as exc:
+                        reason = str(exc) or "XTTS unavailable"
+                        stats["xtts_error"] = reason
+                        log.warning("XTTS error (%s); falling back to Edge TTS for remaining text.", reason)
+                        self._notify_engine_error(f"XTTS error: {reason} - using Edge TTS")
+                finally:
+                    worker_to_close: _XTTSWorker | None = None
+                    holders: tuple[str, ...] = ()
+                    with self._lock:
+                        self._xtts_busy = max(0, self._xtts_busy - 1)
+                        if (
+                            self._vram_holders
+                            and self._xtts_busy == 0
+                            and self._xtts_state == "ready"
+                            and self._xtts_worker is not None
+                        ):
+                            self._xtts_reload_pending = True
+                            self._xtts_load_gen += 1
+                            worker_to_close = self._detach_worker_locked()
+                            holders = tuple(sorted(self._vram_holders))
+                    if worker_to_close is not None:
+                        log.info(
+                            "XTTS unloaded after speech for %s; will reload when VRAM is released.",
+                            ", ".join(holders),
+                        )
+                        worker_to_close.close()
+
+            if not completed:
+                remaining = " ".join(sentences[next_index:]) if next_index < len(sentences) else clean
+                if not remaining:
+                    return False
+                stats["fallback_text"] = remaining
+                path = self._temp_dir / f"speech_{os.getpid()}_{uuid.uuid4().hex}.mp3"
+                try:
+                    if not self._make_audio(remaining, config.VOICE_ENGLISH, path, stop_event):
+                        return False
+                    if not self._play_file(path, stop_event, mark_audio_start):
+                        return False
+                finally:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                stats["sentences"].append({"text": remaining, "engine": "edge"})
+                stats["engine"] = "mixed" if next_index > 0 else "edge"
+                completed = True
+
+            log.info("Speaking via %s: %s", stats["engine"], clean)
+            return True
+        finally:
+            stats["total_seconds"] = round(time.perf_counter() - start, 3)
+            stats["completed"] = completed
+            self.last_stats = stats
+
+    # -------------------------------------------------------------- shutdown
+    def shutdown(self) -> None:
+        self.stop()
+        with self._lock:
+            self._closed = True
+            self._xtts_load_gen += 1
+            self._xtts_reload_pending = False
+            pygame = self._pygame
+            self._playing = False
+            self._mixer_ready = False
+            worker = self._xtts_worker
+            self._xtts_worker = None
+            self._xtts_state = "idle"
+            self._xtts_ready_event.set()
+            thread = self._xtts_thread
+        if worker is not None:
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+        if pygame is not None:
+            try:
+                if pygame.mixer.get_init():
+                    pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
+                    pygame.mixer.quit()
+            except Exception:  # noqa: BLE001
+                pass
+        shutil.rmtree(self._temp_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    import sys
+
+    logging.basicConfig(level=logging.INFO)
+    player = TTSPlayer()
+    sample = " ".join(sys.argv[1:]) or "Hey, I'm Ellie. I'm ready to help."
+    print(f"Language detected: {detect_speech_language(sample)} -> {voice_for_text(sample)}")
+    try:
+        player.preload()
+        completed = player.speak(sample)
+        print("Finished" if completed else "Interrupted")
+        print(json.dumps(player.last_stats, indent=2))
+    except TTSError as exc:
+        print(f"TTS error: {exc}")
+    finally:
+        player.shutdown()
