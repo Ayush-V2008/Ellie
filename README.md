@@ -161,17 +161,19 @@ Anything else goes to Gemini. If a local command matches but the app can’t be 
 
 ---
 
-## Custom voice: Piper fine-tune (in progress)
+## Custom voice: Piper rejected — XTTS H1 live, Qwen3-TTS 0.6B Base next
 
-The live assistant still uses edge-tts (`en-IN-NeerjaNeural`). A custom Ellie
-voice is being trained separately with Piper (`en_US-lessac-medium` warmstart,
-299 Ellie clips / 20.4 min, bf16 batch 6 on the 4 GB RTX 3050 Laptop GPU):
+The Piper fine-tune (`en_US-lessac-medium` warmstart, 299 Ellie clips / 20.4 min)
+is **rejected and stopped** (2026-12-28): the voice sounded robotic/dead and lost
+Ellie's personality. Its files, dataset, logs and epoch-0100 checkpoint/ONNX
+listening samples are preserved under `training/piper/` and are not used live.
 
-- **Status:** Phase 2 setup, preprocessing, smoke test, and milestone
-  checkpoint/ONNX/listening-test tooling are complete. The planned 500-epoch
-  fine-tune has **not** been launched yet; ETA is ~4–4.5 h.
-- **Quick handoff:** [`HANDOFF_PIPER.md`](HANDOFF_PIPER.md)
-- **Full setup, commands, smoke results, milestone exports:**
+- **Current live voice:** XTTS H1, unchanged, until a replacement passes listening
+  evaluation. Voice routing and the GUI are not being changed for voice tests.
+- **Current voice direction:** Qwen3-TTS 0.6B Base zero-shot test using
+  `voice_samples\clone_refs` references **004, 010, 013, 018, 022** (not installed
+  or started yet).
+- **Piper archive / historical notes:** [`HANDOFF_PIPER.md`](HANDOFF_PIPER.md),
   [`training/piper/README.md`](training/piper/README.md)
 - **Raw material:** `training/dataset/` (299 WAVs + `metadata.csv`), voice
   references in `voice_samples/`, XTTS comparison in `scripts/xtts_clone_test.py`.

@@ -83,7 +83,7 @@ class OllamaChat:
                 "role": "system",
                 "content": (
                     "You are Ellie. Always reply in English only. "
-                    "Never use Hindi or Hinglish words. Keep it short and natural."
+                    "Never use Hindi or Hinglish words. Keep it short, sharp, and natural."
                 ),
             },
             {
@@ -103,7 +103,7 @@ class OllamaChat:
             return guard_llm_action_reply(user_text, retried)
 
         log.warning("Qwen could not produce an English-only reply.")
-        return "Sorry, I couldn't put that into English. Can you ask me again?"
+        return "That came out in Hindi. Ask me again."
 
     def _send(
         self,

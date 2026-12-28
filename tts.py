@@ -3,8 +3,8 @@
 The zero-shot XTTS v2 model is configured by ``voice_samples/voice_config.json``
 (references 004, 010, 013, 018, 022; temperature 0.55). It runs in a persistent
 worker process under the isolated ``.venv_xtts`` interpreter, loaded once at
-startup and kept warm for the life of Ellie. Replies are split into sentences,
-each sentence is generated with a fresh random seed and played sequentially.
+startup and kept warm for the life of Ellie. Replies are split into sentences; each sentence gets a fresh random seed,
+silence is trimmed, and sentence N+1 is synthesized while sentence N plays.
 
 If XTTS fails for any reason (worker not ready, model error, generation error),
 the error is reported to the UI callback and the remaining text is spoken with
@@ -23,10 +23,13 @@ import queue
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
+import wave
+from array import array
 from pathlib import Path
 from typing import Callable
 
@@ -90,6 +93,86 @@ def split_sentences(text: str) -> list[str]:
     if tail:
         parts.append(tail)
     return parts or [clean]
+
+
+XTTS_TRIM_PAD_MS = 50  # 50 ms per edge -> ~100 ms natural pause between sentences
+XTTS_TRIM_THRESHOLD_RATIO = 0.02
+
+
+def trim_wav_silence(
+    path: Path,
+    pad_ms: int = XTTS_TRIM_PAD_MS,
+    threshold_ratio: float = XTTS_TRIM_THRESHOLD_RATIO,
+) -> dict:
+    """Trim leading/trailing silence from a PCM_16 mono WAV in place.
+
+    Keeps ``pad_ms`` of silence on each edge so concatenated XTTS clips have a
+    short natural pause instead of seconds of dead air. Returns timing info, or
+    an empty dict if the file cannot be trimmed (the original is left intact).
+    """
+    try:
+        with wave.open(str(path), "rb") as wf:
+            channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            comptype = wf.getcomptype()
+            raw = wf.readframes(wf.getnframes())
+        if channels != 1 or sampwidth != 2 or comptype != "NONE" or not raw:
+            return {}
+        samples = array("h")
+        samples.frombytes(raw)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        if not samples:
+            return {}
+        peak = max(max(samples), -min(samples))
+        if peak <= 0:
+            return {}
+        threshold = max(64, int(peak * threshold_ratio))
+        first = 0
+        while first < len(samples) and abs(samples[first]) <= threshold:
+            first += 1
+        if first >= len(samples):
+            return {}
+        last = len(samples) - 1
+        while last > first and abs(samples[last]) <= threshold:
+            last -= 1
+        pad = max(0, int(framerate * pad_ms / 1000.0))
+        start = max(0, first - pad)
+        end = min(len(samples), last + 1 + pad)
+        core = samples[start:end]
+        # Always leave the same pad at both edges, even when XTTS starts or
+        # ends on speech, so back-to-back clips have ~100 ms of natural pause.
+        missing_lead = pad - (first - start)
+        missing_tail = pad - (end - (last + 1))
+        if missing_lead > 0 or missing_tail > 0:
+            trimmed = array("h", [0] * max(0, missing_lead))
+            trimmed.extend(core)
+            trimmed.extend([0] * max(0, missing_tail))
+        else:
+            trimmed = core
+        if sys.byteorder == "big":
+            trimmed.byteswap()
+        tmp_path = path.with_name(path.stem + ".trim.wav")
+        with wave.open(str(tmp_path), "wb") as out:
+            out.setnchannels(channels)
+            out.setsampwidth(sampwidth)
+            out.setframerate(framerate)
+            out.writeframes(trimmed.tobytes())
+        os.replace(str(tmp_path), str(path))
+        trailing_silence = len(samples) - 1 - last
+        return {
+            "lead_removed_ms": round(max(0, first - pad) * 1000.0 / framerate),
+            "tail_removed_ms": round(max(0, trailing_silence - pad) * 1000.0 / framerate),
+            "audio_seconds": round(len(trimmed) / float(framerate), 3),
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.debug("XTTS clip silence trim skipped: %s", exc)
+        try:
+            path.with_name(path.stem + ".trim.wav").unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {}
 
 
 class TTSError(RuntimeError):
@@ -847,70 +930,18 @@ class TTSPlayer:
             if self._xtts_enabled:
                 with self._lock:
                     self._xtts_busy += 1
-                try:
-                    try:
-                        worker = self._ensure_xtts_ready()
-                        info = dict(worker.info)
-                        apply_xtts_info(info)
-                        if info.get("was_reload"):
-                            log.info(
-                                "XTTS reloaded on demand in %.2fs before speech (model load=%ss, peak=%s MiB).",
-                                time.perf_counter() - start,
-                                info.get("model_load_seconds"),
-                                info.get("vram_peak_allocated_mib"),
-                            )
+                busy_released = False
+                busy_lock = threading.Lock()
+                state_lock = threading.Lock()
+                producer_detached = False
+                producer_done = False
 
-                        while next_index < len(sentences):
-                            if stop_event.is_set() or self._closed:
-                                return False
-                            sentence = sentences[next_index]
-                            seed = secrets.randbelow(2**31 - 1) + 1
-                            out_path = self._temp_dir / f"xtts_{os.getpid()}_{uuid.uuid4().hex}.wav"
-                            t_gen = time.perf_counter()
-                            try:
-                                result = self._xtts_synth(worker, sentence, out_path, seed)
-                            except XTTSUnavailable:
-                                try:
-                                    out_path.unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                                raise
-                            gen_seconds = time.perf_counter() - t_gen
-                            entry = {
-                                "text": sentence,
-                                "engine": "xtts",
-                                "seed": seed,
-                                "temperature": result.get("temperature"),
-                                "generate_seconds": round(gen_seconds, 3),
-                                "synth_seconds": result.get("seconds"),
-                                "audio_seconds": result.get("audio_seconds"),
-                            }
-                            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
-                                value = result.get(key)
-                                if value is not None:
-                                    entry[key] = value
-                                    prev = stats.get(key)
-                                    stats[key] = value if prev is None else max(prev, value)
-                            stats["sentences"].append(entry)
-                            try:
-                                if stop_event.is_set() or self._closed:
-                                    return False
-                                if not self._play_file(out_path, stop_event, mark_audio_start):
-                                    return False
-                            finally:
-                                try:
-                                    out_path.unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                            next_index += 1
-                        stats["engine"] = "xtts"
-                        completed = True
-                    except XTTSUnavailable as exc:
-                        reason = str(exc) or "XTTS unavailable"
-                        stats["xtts_error"] = reason
-                        log.warning("XTTS error (%s); falling back to Edge TTS for remaining text.", reason)
-                        self._notify_engine_error(f"XTTS error: {reason} - using Edge TTS")
-                finally:
+                def release_xtts_busy() -> None:
+                    nonlocal busy_released
+                    with busy_lock:
+                        if busy_released:
+                            return
+                        busy_released = True
                     worker_to_close: _XTTSWorker | None = None
                     holders: tuple[str, ...] = ()
                     with self._lock:
@@ -931,6 +962,200 @@ class TTSPlayer:
                             ", ".join(holders),
                         )
                         worker_to_close.close()
+
+                cancel_event = threading.Event()
+                prefetch: "queue.Queue[tuple]" = queue.Queue()
+                permit = threading.Semaphore(0)
+                producer: threading.Thread | None = None
+                producer_started = False
+                prev_play_end: float | None = None
+
+                def drain_prefetch() -> None:
+                    while True:
+                        try:
+                            queued = prefetch.get_nowait()
+                        except queue.Empty:
+                            break
+                        if queued[0] == "item":
+                            try:
+                                queued[2]["path"].unlink(missing_ok=True)
+                            except OSError:
+                                pass
+
+                def synth_sentence(idx: int) -> tuple[str, int, dict]:
+                    sentence = sentences[idx]
+                    seed = secrets.randbelow(2**31 - 1) + 1
+                    out_path = self._temp_dir / f"xtts_{os.getpid()}_{uuid.uuid4().hex}.wav"
+                    t_gen = time.perf_counter()
+                    try:
+                        result = self._xtts_synth(worker, sentence, out_path, seed)
+                    except XTTSUnavailable:
+                        try:
+                            out_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    synth_end = time.perf_counter()
+                    trim_info = trim_wav_silence(out_path)
+                    entry = {
+                        "text": sentence,
+                        "engine": "xtts",
+                        "seed": seed,
+                        "temperature": result.get("temperature"),
+                        "generate_seconds": round(synth_end - t_gen, 3),
+                        "synth_seconds": result.get("seconds"),
+                        "audio_seconds": trim_info.get("audio_seconds", result.get("audio_seconds")),
+                        "synth_start": round(t_gen - start, 3),
+                        "synth_end": round(synth_end - start, 3),
+                    }
+                    for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                        value = result.get(key)
+                        if value is not None:
+                            entry[key] = value
+                    if trim_info:
+                        entry["trim_lead_ms"] = trim_info.get("lead_removed_ms")
+                        entry["trim_tail_ms"] = trim_info.get("tail_removed_ms")
+                    return ("item", idx, {"entry": entry, "path": out_path})
+
+                def producer_run() -> None:
+                    try:
+                        for idx in range(len(sentences)):
+                            if idx > 0:
+                                while not permit.acquire(timeout=0.05):
+                                    if cancel_event.is_set() or stop_event.is_set():
+                                        return
+                            if cancel_event.is_set() or stop_event.is_set():
+                                return
+                            try:
+                                msg = synth_sentence(idx)
+                            except XTTSUnavailable as exc:
+                                if not (cancel_event.is_set() or stop_event.is_set()):
+                                    prefetch.put(("error", idx, exc))
+                                return
+                            if cancel_event.is_set() or stop_event.is_set():
+                                try:
+                                    msg[2]["path"].unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                return
+                            prefetch.put(msg)
+                    finally:
+                        call_release = False
+                        with state_lock:
+                            if producer_detached:
+                                call_release = True
+                            else:
+                                producer_done = True
+                        if call_release:
+                            drain_prefetch()
+                            release_xtts_busy()
+
+                try:
+                    try:
+                        worker = self._ensure_xtts_ready()
+                        info = dict(worker.info)
+                        apply_xtts_info(info)
+                        if info.get("was_reload"):
+                            log.info(
+                                "XTTS reloaded on demand in %.2fs before speech (model load=%ss, peak=%s MiB).",
+                                time.perf_counter() - start,
+                                info.get("model_load_seconds"),
+                                info.get("vram_peak_allocated_mib"),
+                            )
+
+                        producer = threading.Thread(
+                            target=producer_run, name="ellie-xtts-prefetch", daemon=True
+                        )
+                        producer.start()
+                        producer_started = True
+
+                        while next_index < len(sentences):
+                            if stop_event.is_set() or cancel_event.is_set() or self._closed:
+                                return False
+                            msg = None
+                            while msg is None:
+                                if stop_event.is_set() or cancel_event.is_set() or self._closed:
+                                    return False
+                                try:
+                                    msg = prefetch.get(timeout=0.05)
+                                except queue.Empty:
+                                    continue
+                            kind, idx, payload = msg
+                            if kind == "error":
+                                next_index = idx
+                                raise payload
+                            permit.release()  # let the producer synthesize idx+1 while idx plays
+                            entry = payload["entry"]
+                            out_path: Path = payload["path"]
+                            entry["play_start"] = None
+                            entry["play_end"] = None
+                            entry["gap_ms"] = None
+                            stats["sentences"].append(entry)
+                            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                                value = entry.get(key)
+                                if value is not None:
+                                    prev = stats.get(key)
+                                    stats[key] = value if prev is None else max(prev, value)
+                            if stop_event.is_set() or cancel_event.is_set() or self._closed:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                return False
+
+                            def mark_play_start(entry: dict = entry) -> None:
+                                entry["play_start"] = round(time.perf_counter() - start, 3)
+                                mark_audio_start()
+
+                            try:
+                                ok = self._play_file(out_path, stop_event, mark_play_start)
+                            finally:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                            t_end = time.perf_counter()
+                            entry["play_end"] = round(t_end - start, 3)
+                            if entry.get("play_start") is not None:
+                                if prev_play_end is None:
+                                    entry["gap_ms"] = 0
+                                else:
+                                    entry["gap_ms"] = max(
+                                        0, int(round((entry["play_start"] - prev_play_end) * 1000))
+                                    )
+                                log.info(
+                                    "TTS sentence %d/%d timings: synth_start=%.3f synth_end=%.3f "
+                                    "play_start=%.3f play_end=%.3f gap_ms=%d",
+                                    idx + 1,
+                                    len(sentences),
+                                    entry["synth_start"],
+                                    entry["synth_end"],
+                                    entry["play_start"],
+                                    entry["play_end"],
+                                    entry["gap_ms"],
+                                )
+                                prev_play_end = entry["play_end"]
+                            if not ok or stop_event.is_set() or cancel_event.is_set():
+                                return False
+                            next_index = idx + 1
+                        stats["engine"] = "xtts"
+                        completed = True
+                    except XTTSUnavailable as exc:
+                        reason = str(exc) or "XTTS unavailable"
+                        stats["xtts_error"] = reason
+                        log.warning("XTTS error (%s); falling back to Edge TTS for remaining text.", reason)
+                        self._notify_engine_error(f"XTTS error: {reason} - using Edge TTS")
+                finally:
+                    cancel_event.set()
+                    with state_lock:
+                        if producer_started and not producer_done:
+                            producer_detached = True
+                            release_here = False
+                        else:
+                            release_here = True
+                    if release_here:
+                        drain_prefetch()
+                        release_xtts_busy()
 
             if not completed:
                 remaining = " ".join(sentences[next_index:]) if next_index < len(sentences) else clean

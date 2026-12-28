@@ -1,6 +1,16 @@
 # Ellie Piper Phase 2 — setup, smoke test, milestone export
 
-Status: **setup, smoke test, and milestone/export tooling complete and self-tested; full training NOT started.**
+> **REJECTED — STOPPED 2026-12-28 17:32. Do not resume or retrain.**
+> The Piper fine-tune voice sounded robotic/dead and lost Ellie's personality.
+> Training stopped around epoch 135; the epoch-100 milestone exists at
+> `run/milestones/epoch_0100/` (ckpt, ONNX, config, 3 listening WAVs, report).
+> Everything in `training/piper/` is preserved as-is; do not delete or move it.
+> **Current voice:** XTTS H1 stays live (routing/GUI unchanged) until a replacement
+> passes listening. **Current direction:** Qwen3-TTS 0.6B Base zero-shot test with
+> `voice_samples\clone_refs` refs 004, 010, 013, 018, 022 (not installed/started yet).
+> Everything below is historical record of the rejected Piper attempt.
+
+Status: **setup, smoke test, milestone/export tooling and a partial 500-epoch run completed; run stopped at epoch ~135 and rejected on listening quality.**
 See `HANDOFF_PIPER.md` at the repo root for the short handoff version.
 
 ## Environment (`.venv_piper`)

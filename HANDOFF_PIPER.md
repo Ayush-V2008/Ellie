@@ -1,8 +1,10 @@
 # Ellie — Piper Voice Fine-Tune Handoff (Phase 2)
 
-**Status (2026-12-28 16:00): full 500-epoch fine-tune is RUNNING again from the epoch 45 top-k checkpoint (`version_3`, epoch 51 complete, best val_mel 0.3872 at epoch 48/0-based).** The first launch (`version_2`, 50 epochs) was ended at 15:35:50 by a manual Task Manager kill (mistaken for Ellie), mid-write of `last.ckpt`; the epoch 51 milestone was almost reached. It is now supervised by `training/piper/watchdog.py` (auto-resume max 3 restarts) in a console titled **ELLIE TRAINING DO NOT KILL**. Do not click "End task" on python without checking `training/piper/run/train_pid.txt` / the console title.
+**Status (2026-12-28 17:32): PIPER REJECTED — training STOPPED and NOT to be resumed or retrained.** The fine-tuned voice sounded robotic/dead and lost Ellie's personality. Training was stopped at epoch ~135 after the epoch 100 milestone; the watchdog and training processes are stopped. **Everything under `training/piper/` is preserved as-is (do not delete, move, or clean up)** — dataset, logs, checkpoints, and `training/piper/run/milestones/epoch_0100/` (ckpt, ONNX, ONNX config, 3 listening WAVs, report).
 
-For full details see `training/piper/README.md`. This file is the quick resume/handoff sheet.
+**Current voice direction:** XTTS H1 stays the current live voice (voice routing/GUI unchanged) until a replacement passes listening evaluation. Next experiment to try: **Qwen3-TTS 0.6B Base zero-shot** using `voice_samples\clone_refs` references **004, 010, 013, 018, 022** (not installed/started yet). Piper is rejected; nothing below is a recommendation to continue it — the rest of this file is historical record only.
+
+For historical details see `training/piper/README.md`.
 
 ## Kill incident + watchdog (2026-12-28)
 

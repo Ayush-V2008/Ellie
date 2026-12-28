@@ -24,6 +24,13 @@
 - **Autostart:** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Ellie.lnk` (`--hidden`). Toggle with `Enable Autostart.bat` / `Disable Autostart.bat`.
 - **Desktop:** Kept clean (no Desktop shortcut). Taskbar-pinnable shortcut at `Ellie.lnk` in project root.
 
+## Voice / TTS Direction (as of 2026-12-28)
+
+- **Piper fine-tune: REJECTED and stopped** (training stopped 2026-12-28 17:32). The fine-tuned voice sounded robotic/dead and lost Ellie's personality, so Piper is out. All Piper work is preserved under `training/piper/` (dataset, logs, checkpoints, epoch_0100 ONNX + listening WAVs); do not retrain or resume it.
+- **Current live voice: XTTS H1** remains in place until a replacement passes listening evaluation. Do not modify voice routing or the GUI for voice experiments.
+- **Current voice direction:** Qwen3-TTS 0.6B Base zero-shot test using `voice_samples\clone_refs` references **004, 010, 013, 018, 022**. Not installed or started yet; test only until it clearly beats XTTS H1.
+- Details/artifacts from the rejected Piper attempt: [`HANDOFF_PIPER.md`](HANDOFF_PIPER.md), [`training/piper/README.md`](training/piper/README.md).
+
 ## Wake Word Settings
 - **Threshold (locked):** `WAKE_SINGLE_THRESHOLD=0.88` (1 frame) **OR** `WAKE_PAIR_THRESHOLD=0.78` with `WAKE_WORD_CONSECUTIVE_FRAMES=2` (in `.env` / `config.py`).
 - **Why:** Previously `0.50` × `1` caused false wakes (`0.742`); `0.85` × `2` missed single high spikes (`0.88–1.00`).

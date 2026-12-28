@@ -224,6 +224,10 @@ def main() -> int:
         if tray is not None:
             tray.set_mode(mode)
 
+    def on_focus_hud() -> None:
+        if hud is not None:
+            hud.show("f9")
+
     def should_close() -> bool:
         return quit_event.is_set()
 
@@ -258,12 +262,16 @@ def main() -> int:
         _release_single_instance()
         return 1
 
+    hud.set_typed_command_handler(assistant.submit_typed_command)
+    hud.set_transcript_review_cancel_handler(assistant.cancel_transcript_review)
+
     tray = TrayController(
         icon_active=base_dir / "assets" / "ellie.ico",
         icon_paused=base_dir / "assets" / "ellie_paused.ico",
         on_toggle_listening=on_toggle,
         on_open_logs=lambda: _open_logs(log_path),
         on_quit=request_quit,
+        on_focus_hud=on_focus_hud,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",

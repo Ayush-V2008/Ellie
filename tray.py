@@ -27,6 +27,7 @@ WM_CONTEXTMENU = 0x007B
 WM_APP = 0x8000
 WM_TRAYICON = WM_APP + 20
 WM_UPDATE_TRAY = WM_APP + 21
+WM_GUI_STATUS = WM_APP + 22
 
 WS_POPUP = 0x80000000
 
@@ -63,6 +64,7 @@ ID_QUIT = 1003
 ID_MODE_AUTO = 1010
 ID_MODE_GEMINI = 1011
 ID_MODE_QWEN = 1012
+ID_FOCUS_HUD = 1004
 _MODE_MENU_IDS = {
     "auto": ID_MODE_AUTO,
     "gemini": ID_MODE_GEMINI,
@@ -220,8 +222,10 @@ class TrayController:
         on_toggle_listening: Callable[[], None],
         on_open_logs: Callable[[], None],
         on_quit: Callable[[], None],
+        on_focus_hud: Callable[[], None] | None = None,
         initial_mode: str = "auto",
         on_mode_change: Callable[[str], None] | None = None,
+        paused_toggle_label: str = "Start listening",
         hotkey_vk: int = VK_E,
         hotkey_mods: int = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
         hotkey_label: str = "Ctrl+Alt+E",
@@ -231,7 +235,9 @@ class TrayController:
         self._on_toggle = on_toggle_listening
         self._on_open_logs = on_open_logs
         self._on_quit = on_quit
+        self._on_focus_hud = on_focus_hud
         self._on_mode_change = on_mode_change
+        self._paused_toggle_label = paused_toggle_label
         mode = str(initial_mode or "auto").strip().lower()
         self._mode = mode if mode in _MODE_MENU_IDS else "auto"
         self._hotkey_vk = hotkey_vk
@@ -344,7 +350,7 @@ class TrayController:
             with self._lock:
                 paused = self._paused
                 mode = self._mode
-            toggle_label = "Start listening" if paused else "Pause listening"
+            toggle_label = self._paused_toggle_label if paused else "Pause listening"
             user32.AppendMenuW(menu, MF_STRING, ID_TOGGLE, f"{toggle_label}\t{self._hotkey_label}")
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
             for mode_name in ("auto", "gemini", "qwen"):
@@ -386,6 +392,10 @@ class TrayController:
             log.exception("Tray mode callback failed")
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        if msg == WM_GUI_STATUS:
+            with self._lock:
+                return int(self._paused)
+
         if msg == WM_TRAYICON:
             event = lparam & 0xFFFF
             popup_debug.event("TRAY_WM_TRAYICON", mouse_event=hex(event), lparam=lparam)
@@ -432,6 +442,11 @@ class TrayController:
             if cmd == ID_QUIT:
                 threading.Thread(
                     target=self._safe_call, args=(self._on_quit, "quit"), daemon=True
+                ).start()
+                return 0
+            if cmd == ID_FOCUS_HUD and self._on_focus_hud is not None:
+                threading.Thread(
+                    target=self._safe_call, args=(self._on_focus_hud, "focus_hud"), daemon=True
                 ).start()
                 return 0
 

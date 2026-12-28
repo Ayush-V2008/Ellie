@@ -899,7 +899,7 @@ class LocalCommandHandler:
             message, success = func()
             return CommandResult(True, message, success, action)
         except Exception as exc:  # local commands must never crash Ellie
-            return CommandResult(True, f"Sorry, {action.replace('_', ' ')} failed: {self._short_error(exc)}", False, action)
+            return CommandResult(True, f"{action.replace('_', ' ')} failed: {self._short_error(exc)}", False, action)
 
     @staticmethod
     def _battery_status() -> tuple[str, bool]:

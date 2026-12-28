@@ -1,19 +1,14 @@
-"""Small always-on-top Tkinter HUD for Ellie.
-
-Tkinter must own the main thread. Other threads call the thread-safe
-``set_status`` / ``set_transcript`` / ``set_reply`` methods, which enqueue
-updates that are applied by ``_poll_queue`` on the Tk thread.
-"""
+"""Thread-safe bridge from Ellie's state API to the native WPF popup."""
 
 from __future__ import annotations
 
-import ctypes
+import json
 import logging
-import os
 import queue
+import subprocess
+import threading
 import time
 import tkinter as tk
-from tkinter import ttk
 from typing import Callable
 
 import config
@@ -21,13 +16,7 @@ import popup_debug
 
 log = logging.getLogger(__name__)
 
-# Palette
-BG = "#0b0f14"
-PANEL = "#111821"
-DIVIDER = "#1e2a38"
-TEXT = "#e6edf3"
 MUTED = "#7d8da1"
-SUBTLE = "#526174"
 ACCENT = "#3ddc97"
 AMBER = "#f5b942"
 BLUE = "#4da6ff"
@@ -37,11 +26,11 @@ GREY = "#8b98a5"
 STATE_COLORS = {
     "Starting": GREY,
     "Idle": GREY,
-    "Paused": MUTED,
-    "Listening": ACCENT,
+    "Paused": AMBER,
+    "Listening": "#63d8ff",
     "Looking": BLUE,
-    "Thinking": AMBER,
-    "Speaking": BLUE,
+    "Thinking": "#b28aff",
+    "Speaking": "#44e0b8",
     "Error": RED,
 }
 
@@ -56,11 +45,95 @@ STATE_DEFAULT_DETAIL = {
     "Error": "",
 }
 
-WELCOME_TRANSCRIPT = f"Say 'Hey Ellie' or press {config.HOTKEY.upper()} to talk."
+WELCOME_TRANSCRIPT = f"Say 'Hey {config.APP_NAME}' or press {config.HOTKEY.upper()} to talk."
 WELCOME_REPLY = "Hey, I'm Ellie. What's up?"
-
-_SW_SHOWNOACTIVATE = 4
 _ALLOWED_SHOW_REASONS = {"wake_word", "f9"}
+
+
+class _WpfPopup:
+    def __init__(self, on_event: Callable[[tuple], None]) -> None:
+        executable = (
+            config.BASE_DIR
+            / "EllieGUI"
+            / "bin"
+            / "Release"
+            / "net9.0-windows"
+            / "Ellie.exe"
+        )
+        if not executable.is_file():
+            raise FileNotFoundError(f"Ellie popup renderer was not built: {executable}")
+        self._process = subprocess.Popen(
+            [str(executable), "--popup-overlay"],
+            cwd=str(config.BASE_DIR),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self._write_lock = threading.Lock()
+        self._on_event = on_event
+        threading.Thread(target=self._read_events, daemon=True, name="ellie-popup-events").start()
+        threading.Thread(target=self._read_errors, daemon=True, name="ellie-popup-errors").start()
+
+    def send(self, message: dict) -> None:
+        process = self._process
+        if process.poll() is not None:
+            raise BrokenPipeError(f"Ellie popup renderer exited with code {process.returncode}")
+        if process.stdin is None:
+            raise BrokenPipeError("Ellie popup renderer input is unavailable")
+        with self._write_lock:
+            process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+            process.stdin.flush()
+
+    def close(self) -> None:
+        if self._process.poll() is None:
+            try:
+                self.send({"type": "shutdown"})
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+        if self._process.stdin is not None:
+            self._process.stdin.close()
+        try:
+            self._process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            log.warning("Ellie popup renderer did not stop after shutdown request.")
+            self._process.terminate()
+            self._process.wait(timeout=2)
+
+    def _read_events(self) -> None:
+        stream = self._process.stdout
+        if stream is None:
+            return
+        for line in stream:
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                log.error("Invalid event from Ellie popup renderer: %s", line.rstrip())
+                continue
+            event = payload.get("event") if isinstance(payload, dict) else None
+            if event == "close":
+                self._on_event(("renderer_close", ""))
+            elif event == "input_open":
+                self._on_event(("input_open", ""))
+            elif event == "typed_command":
+                text = payload.get("text")
+                if isinstance(text, str) and text.strip():
+                    self._on_event(("typed_command", text))
+            elif event == "transcript_review_cancelled":
+                generation = payload.get("generation")
+                if isinstance(generation, int):
+                    self._on_event(("transcript_review_cancelled", generation))
+        self._on_event(("renderer_exit", self._process.poll()))
+
+    def _read_errors(self) -> None:
+        stream = self._process.stderr
+        if stream is None:
+            return
+        for line in stream:
+            log.error("Ellie popup renderer: %s", line.rstrip())
 
 
 class HUD:
@@ -74,50 +147,46 @@ class HUD:
         self._on_close = on_close
         self._external_close = external_close
         self._hide_on_close = hide_on_close
+        self._on_typed_command: Callable[[str], None] | None = None
+        self._on_transcript_review_cancel: Callable[[int], None] | None = None
         self._queue: "queue.Queue[tuple]" = queue.Queue()
+        self._renderer_events: "queue.Queue[tuple]" = queue.Queue()
         self._closing = False
         self._visible = False
         self._current_state = "Starting"
         self._status_color = GREY
+        self._status_detail = STATE_DEFAULT_DETAIL["Starting"]
+        self._transcript = WELCOME_TRANSCRIPT
+        self._reply = WELCOME_REPLY
         self._countdown_end = 0.0
         self._countdown_total = 0.0
-        self._reply_wheel_remainder = 0.0
+        self._countdown_detail = ""
+        self._review_generation: int | None = None
+        self._renderer_failed = False
 
         self._root = tk.Tk()
         self._root.title(config.APP_NAME)
-        self._root.configure(bg=BG)
+        self._root.withdraw()
         self._root.protocol("WM_DELETE_WINDOW", self._handle_window_x)
         self._root.bind("<Control-q>", lambda _event: self._handle_close())
         self._root.bind("<Control-Q>", lambda _event: self._handle_close())
-        self._apply_window_icon()
 
-        width = int(config.HUD_WIDTH)
-        height = int(config.HUD_HEIGHT)
-        self._root.update_idletasks()
-        screen_w = self._root.winfo_screenwidth()
-        x = max(0, screen_w - width - int(config.HUD_MARGIN_RIGHT))
-        y = max(0, int(config.HUD_MARGIN_TOP))
-        self._root.geometry(f"{width}x{height}+{x}+{y}")
-        self._root.minsize(350, 255)
-        self._root.resizable(True, True)
         try:
-            self._root.attributes("-alpha", float(config.HUD_ALPHA))
-        except tk.TclError:
-            pass
-
-        self._build_ui()
-        self._root.bind("<Configure>", self._on_resize)
-        self._root.bind("<MouseWheel>", self._on_reply_mousewheel, add="+")
-        self._apply_dark_titlebar()
+            self._renderer: _WpfPopup | None = _WpfPopup(self._renderer_events.put)
+        except OSError:
+            self._renderer = None
+            log.exception("Could not start Ellie popup renderer")
+        self._send_renderer(
+            {"type": "status", "status": self._current_state, "detail": self._status_detail}
+        )
+        self._send_renderer({"type": "transcript", "text": self._transcript, "heard": False})
+        self._send_renderer({"type": "reply", "text": self._reply})
         if start_hidden:
-            self._root.withdraw()
             self._visible = False
         else:
-            try:
-                self._root.attributes("-topmost", bool(config.HUD_TOPMOST))
-            except tk.TclError:
-                pass
             self._visible = True
+            self._send_renderer({"type": "visibility", "visible": True})
+
         self._root.after(50, self._poll_queue)
         self._root.after(150, self._watch_external_close)
         try:
@@ -129,204 +198,24 @@ class HUD:
                 topmost=bool(config.HUD_TOPMOST),
             )
         except Exception:
-            pass
+            log.exception("Could not record HUD initialization")
 
-    def _apply_window_icon(self) -> None:
-        ico_path = config.BASE_DIR / "assets" / "ellie.ico"
-        if ico_path.is_file():
-            try:
-                self._root.iconbitmap(str(ico_path))
-            except Exception:
-                pass
-
-    # ------------------------------------------------------------------ UI
-    def _build_ui(self) -> None:
-        font = config.HUD_FONT
-        outer = tk.Frame(self._root, bg=BG, padx=16, pady=11)
-        outer.pack(fill="both", expand=True)
-        outer.grid_columnconfigure(0, weight=1)
-        outer.grid_rowconfigure(4, weight=1, minsize=42)  # last transcript
-        outer.grid_rowconfigure(6, weight=1, minsize=62)  # last reply
-
-        # Header row: coloured dot + title + status.
-        header = tk.Frame(outer, bg=BG)
-        header.grid(row=0, column=0, sticky="ew")
-        header.grid_columnconfigure(1, weight=1)
-
-        self._dot = tk.Canvas(header, width=14, height=14, bg=BG, highlightthickness=0, bd=0)
-        self._dot.grid(row=0, column=0, padx=(0, 8), pady=(2, 0))
-        self._dot_id = self._dot.create_oval(2, 2, 12, 12, fill=GREY, outline="")
-
-        tk.Label(
-            header, text="ELLIE", bg=BG, fg=TEXT, font=(font, 12, "bold")
-        ).grid(row=0, column=1, sticky="w")
-
-        self._status_var = tk.StringVar(value="Starting")
-        self._status_label = tk.Label(
-            header, textvariable=self._status_var, bg=BG, fg=GREY, font=(font, 10, "bold")
-        )
-        self._status_label.grid(row=0, column=2, sticky="e")
-
-        self._detail_var = tk.StringVar(value=STATE_DEFAULT_DETAIL["Starting"])
-        self._detail_label = tk.Label(
-            outer, textvariable=self._detail_var, bg=BG, fg=SUBTLE, font=(font, 8), anchor="w", justify="left"
-        )
-        self._detail_label.grid(row=1, column=0, sticky="ew", pady=(3, 7))
-
-        tk.Frame(outer, bg=DIVIDER, height=1).grid(row=2, column=0, sticky="ew", pady=(0, 8))
-
-        # Subtle countdown bar shown only during follow-up listening window.
-        self._countdown_canvas = tk.Canvas(outer, height=3, bg=DIVIDER, highlightthickness=0, bd=0)
-        self._countdown_rect = self._countdown_canvas.create_rectangle(0, 0, 0, 3, fill=ACCENT, outline="")
-        self._countdown_canvas.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        self._countdown_canvas.grid_remove()
-
-        tk.Label(outer, text="YOU", bg=BG, fg=MUTED, font=(font, 8, "bold"), anchor="w").grid(
-            row=3, column=0, sticky="w", pady=(0, 2)
-        )
-
-        self._transcript_var = tk.StringVar(value=WELCOME_TRANSCRIPT)
-        self._transcript_label = tk.Label(
-            outer,
-            textvariable=self._transcript_var,
-            bg=BG,
-            fg="#c7d2de",
-            font=(font, 10),
-            anchor="nw",
-            justify="left",
-            wraplength=340,
-        )
-        self._transcript_label.grid(row=4, column=0, sticky="new", pady=(0, 7))
-
-        tk.Label(outer, text="ELLIE", bg=BG, fg=MUTED, font=(font, 8, "bold"), anchor="w").grid(
-            row=5, column=0, sticky="w", pady=(0, 2)
-        )
-        reply_frame = tk.Frame(outer, bg=BG)
-        reply_frame.grid(row=6, column=0, sticky="nsew", pady=(0, 6))
-        reply_frame.grid_columnconfigure(0, weight=1)
-        reply_frame.grid_rowconfigure(0, weight=1)
-        style = ttk.Style(self._root)
-        style.configure(
-            "Ellie.Vertical.TScrollbar",
-            width=6,
-            arrowsize=6,
-            background=DIVIDER,
-            troughcolor=BG,
-            bordercolor=BG,
-            lightcolor=BG,
-            darkcolor=BG,
-        )
-        self._reply_scrollbar = ttk.Scrollbar(
-            reply_frame,
-            orient="vertical",
-            style="Ellie.Vertical.TScrollbar",
-        )
-        self._reply_text = tk.Text(
-            reply_frame,
-            bg=BG,
-            fg=TEXT,
-            font=(font, 10),
-            wrap="word",
-            height=3,
-            padx=0,
-            pady=0,
-            borderwidth=0,
-            highlightthickness=0,
-            insertwidth=0,
-            yscrollcommand=self._on_reply_scroll,
-        )
-        self._reply_text.grid(row=0, column=0, sticky="nsew")
-        self._reply_text.configure(state="normal")
-        self._reply_text.insert("1.0", WELCOME_REPLY)
-        self._reply_text.configure(state="disabled")
-        self._reply_scrollbar.configure(command=self._reply_text.yview)
-        self._reply_scrollbar.grid(row=0, column=1, sticky="ns")
-        self._reply_scrollbar.grid_remove()
-        self._reply_frame = reply_frame
-
-        hotkey = config.HOTKEY.upper()
-        hint = f"Hey {config.APP_NAME}  ·  {hotkey} PTT  ·  Ctrl+Alt+E toggle"
-
-        tk.Label(outer, text=hint, bg=BG, fg=SUBTLE, font=(font, 8), anchor="w").grid(
-            row=7, column=0, sticky="w", pady=(4, 0)
-        )
-
-        self._outer = outer
-        self._apply_wraplength(int(config.HUD_WIDTH))
-
-    def _on_resize(self, event) -> None:
-        if event.widget is self._root:
-            self._apply_wraplength(event.width)
-
-    def _apply_wraplength(self, width: int) -> None:
-        wrap = max(250, int(width) - 44)
-        self._transcript_label.configure(wraplength=wrap)
-
-    def _on_reply_scroll(self, first: str, last: str) -> None:
-        self._reply_scrollbar.set(first, last)
-        if float(last) - float(first) < 0.999:
-            if not self._reply_scrollbar.winfo_ismapped():
-                self._reply_scrollbar.grid()
-        elif self._reply_scrollbar.winfo_ismapped():
-            self._reply_scrollbar.grid_remove()
-
-    def _on_reply_mousewheel(self, event) -> str | None:
-        if not self._reply_scrollbar.winfo_ismapped():
-            return None
-        self._reply_wheel_remainder -= float(event.delta) / 120.0
-        steps = int(self._reply_wheel_remainder)
-        if steps:
-            self._reply_wheel_remainder -= steps
-            self._reply_text.yview_scroll(steps, "units")
-        return "break"
-
-    def _apply_reply(self, text: str) -> None:
-        first, last = self._reply_text.yview()
-        was_near_bottom = last >= 0.98
-        self._reply_text.configure(state="normal")
-        self._reply_text.delete("1.0", "end")
-        self._reply_text.insert("1.0", text or "…")
-        self._reply_text.configure(state="disabled")
-        if was_near_bottom:
-            self._reply_text.yview_moveto(1.0)
-        else:
-            self._reply_text.yview_moveto(first)
-
-    def _apply_dark_titlebar(self) -> None:
-        if os.name != "nt":
+    def _send_renderer(self, message: dict) -> None:
+        if self._renderer is None:
             return
         try:
-            from ctypes import wintypes
-
-            self._root.update_idletasks()
-            user32 = ctypes.windll.user32
-            dwmapi = ctypes.windll.dwmapi
-            user32.GetParent.argtypes = [wintypes.HWND]
-            user32.GetParent.restype = wintypes.HWND
-            hwnd = user32.GetParent(self._root.winfo_id())
-            if not hwnd:
-                return
-            enabled = ctypes.c_int(1)
-            # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+), 19 = older builds.
-            for attribute in (20, 19):
-                try:
-                    dwmapi.DwmSetWindowAttribute(
-                        wintypes.HWND(hwnd),
-                        ctypes.c_uint(attribute),
-                        ctypes.byref(enabled),
-                        ctypes.sizeof(enabled),
-                    )
-                except Exception:
-                    pass
-        except Exception:
-            pass
+            self._renderer.send(message)
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            if not self._renderer_failed:
+                log.error("Could not update Ellie popup renderer: %s", exc)
+                self._renderer_failed = True
 
     # ------------------------------------------------------- thread-safe API
     def set_status(self, state: str, detail: str = "") -> None:
         self._queue.put(("status", state, detail))
 
-    def set_transcript(self, text: str) -> None:
-        self._queue.put(("transcript", text, ""))
+    def set_transcript(self, text: str, *, heard: bool = True) -> None:
+        self._queue.put(("transcript", text, bool(heard)))
 
     def set_reply(self, text: str) -> None:
         self._queue.put(("reply", text, ""))
@@ -340,14 +229,8 @@ class HUD:
                 queue_size=self._queue.qsize(),
             )
         except Exception:
-            pass
+            log.exception("Could not record HUD show request")
         self._queue.put(("visibility", True, str(reason or "other")))
-
-    def _debug_tk_state(self) -> tuple[str, str]:
-        try:
-            return str(self._root.state()), str(self._root.winfo_viewable())
-        except Exception:
-            return "", ""
 
     def hide(self) -> None:
         self._queue.put(("visibility", False, ""))
@@ -358,10 +241,23 @@ class HUD:
     def clear_followup_countdown(self) -> None:
         self._queue.put(("countdown_clear", 0.0, ""))
 
-    def set_voice_hint(self, text: str) -> None:  # reserved for future use
+    def set_voice_hint(self, text: str) -> None:
         pass
 
-    # ----------------------------------------------------------- Tk-thread UI
+    def set_typed_command_handler(self, handler: Callable[[str], None]) -> None:
+        self._on_typed_command = handler
+
+    def set_transcript_review_cancel_handler(self, handler: Callable[[int], None]) -> None:
+        self._on_transcript_review_cancel = handler
+
+    def review_transcript(
+        self, text: str, generation: int, seconds: float = 2.0
+    ) -> None:
+        self._queue.put(
+            ("transcript_review", text, (int(generation), max(0.1, float(seconds))))
+        )
+
+    # ----------------------------------------------------------- Tk-thread API
     def _poll_queue(self) -> None:
         if self._closing:
             return
@@ -371,22 +267,76 @@ class HUD:
                 if kind == "status":
                     self._apply_status(value, extra)
                 elif kind == "transcript":
-                    self._transcript_var.set(value or "…")
+                    self._transcript = value or "…"
+                    self._send_renderer(
+                        {"type": "transcript", "text": self._transcript, "heard": bool(extra)}
+                    )
+                elif kind == "transcript_review":
+                    generation, seconds = extra
+                    self._transcript = value or "…"
+                    self._review_generation = generation
+                    if not self._visible:
+                        self._visible = True
+                        self._send_renderer({"type": "visibility", "visible": True})
+                    self._send_renderer(
+                        {
+                            "type": "transcript_review",
+                            "text": self._transcript,
+                            "generation": generation,
+                            "seconds": seconds,
+                        }
+                    )
                 elif kind == "reply":
-                    self._apply_reply(value)
+                    self._reply = value or "…"
+                    self._send_renderer({"type": "reply", "text": self._reply})
                 elif kind == "visibility":
                     self._apply_visibility(bool(value), extra or "other")
                 elif kind == "countdown_start":
-                    dur = max(0.1, float(value))
-                    self._countdown_total = dur
-                    self._countdown_end = time.monotonic() + dur
-                    self._countdown_canvas.grid()
+                    duration = max(0.1, float(value))
+                    self._countdown_total = duration
+                    self._countdown_end = time.monotonic() + duration
+                    self._countdown_detail = ""
+                    self._send_renderer({"type": "countdown_start", "seconds": duration})
                 elif kind == "countdown_clear":
                     self._countdown_end = 0.0
                     self._countdown_total = 0.0
-                    self._countdown_canvas.grid_remove()
+                    self._countdown_detail = ""
+                    self._send_renderer({"type": "countdown_clear"})
         except queue.Empty:
             pass
+
+        try:
+            while True:
+                event, value = self._renderer_events.get_nowait()
+                if event == "renderer_close":
+                    self._handle_window_x()
+                elif event == "renderer_exit" and not self._closing:
+                    log.error("Ellie popup renderer exited unexpectedly (code=%s).", value)
+                    self._renderer_failed = True
+                elif event == "input_open":
+                    self._visible = True
+                elif event == "typed_command":
+                    self._review_generation = None
+                    if self._on_typed_command is None:
+                        log.error("Typed command received before the assistant handler was ready.")
+                        continue
+                    try:
+                        self._on_typed_command(value)
+                    except Exception:
+                        log.exception("Could not submit typed command to Ellie.")
+                elif event == "transcript_review_cancelled":
+                    if value == self._review_generation:
+                        self._review_generation = None
+                        if self._on_transcript_review_cancel is None:
+                            log.error("Transcript review was cancelled before its handler was ready.")
+                            continue
+                        try:
+                            self._on_transcript_review_cancel(value)
+                        except Exception:
+                            log.exception("Could not cancel Ellie transcript review.")
+        except queue.Empty:
+            pass
+
         if not self._closing:
             self._tick_countdown()
             self._root.after(50, self._poll_queue)
@@ -395,91 +345,77 @@ class HUD:
         if self._countdown_end <= 0.0 or self._countdown_total <= 0.0:
             return
         remaining = max(0.0, self._countdown_end - time.monotonic())
-        ratio = min(1.0, remaining / self._countdown_total)
-        w = max(1, self._countdown_canvas.winfo_width())
-        self._countdown_canvas.coords(self._countdown_rect, 0, 0, int(w * ratio), 3)
         if self._current_state == "Listening":
-            self._detail_var.set(f"Listening for follow-up... {int(remaining + 0.9)}s  (say 'stop' to dismiss)")
+            detail = f"Listening for follow-up... {int(remaining + 0.9)}s  (say 'stop' to dismiss)"
+            if detail != self._countdown_detail:
+                self._countdown_detail = detail
+                self._status_detail = detail
+                self._send_renderer(
+                    {"type": "status", "status": self._current_state, "detail": detail}
+                )
         if remaining <= 0.0:
             self._countdown_end = 0.0
             self._countdown_total = 0.0
-            self._countdown_canvas.grid_remove()
 
     def _apply_visibility(self, show: bool, reason: str = "other") -> None:
         if self._closing:
             return
-        before_tk, before_view = self._debug_tk_state()
+        tk_state, viewable = self._debug_tk_state()
         popup_debug.log_visibility(
             "enter",
             show=bool(show),
             reason=reason,
             allowed=(reason in _ALLOWED_SHOW_REASONS) if show else None,
             visible=self._visible,
-            tk_state=before_tk,
-            viewable=before_view,
+            tk_state=tk_state,
+            viewable=viewable,
             extra=f"current_state={self._current_state!r}",
         )
         if show:
             allowed = reason in _ALLOWED_SHOW_REASONS
             log.info("HUD show requested (reason=%s, allowed=%s).", reason, allowed)
             if not allowed:
-                after_tk, after_view = self._debug_tk_state()
                 popup_debug.log_visibility(
                     "ignore",
                     show=True,
                     reason=reason,
                     allowed=False,
                     visible=self._visible,
-                    tk_state=after_tk,
-                    viewable=after_view,
+                    tk_state=tk_state,
+                    viewable=viewable,
                 )
                 return
+            if self._review_generation is not None:
+                self._send_renderer({"type": "transcript_review_cancel"})
+                self._review_generation = None
             if not self._visible:
                 self._visible = True
-                try:
-                    self._root.deiconify()
-                    if os.name == "nt":
-                        from ctypes import wintypes
-
-                        self._root.update_idletasks()
-                        user32 = ctypes.windll.user32
-                        user32.GetParent.argtypes = [wintypes.HWND]
-                        user32.GetParent.restype = wintypes.HWND
-                        hwnd = user32.GetParent(self._root.winfo_id()) or self._root.winfo_id()
-                        user32.ShowWindow(wintypes.HWND(hwnd), _SW_SHOWNOACTIVATE)
-                    self._root.attributes("-topmost", bool(config.HUD_TOPMOST))
-                    self._root.lift()
-                except tk.TclError:
-                    pass
-            after_tk, after_view = self._debug_tk_state()
-            popup_debug.log_visibility(
-                "exit-shown",
-                show=True,
-                reason=reason,
-                allowed=True,
-                visible=self._visible,
-                tk_state=after_tk,
-                viewable=after_view,
-                extra=f"current_state={self._current_state!r}",
-            )
+                self._send_renderer({"type": "visibility", "visible": True})
+            state = "exit-shown"
         else:
+            if self._review_generation is not None:
+                self._send_renderer({"type": "transcript_review_cancel"})
+                self._review_generation = None
             if self._visible:
                 self._visible = False
-                try:
-                    self._root.attributes("-topmost", False)
-                    self._root.withdraw()
-                except tk.TclError:
-                    pass
-            after_tk, after_view = self._debug_tk_state()
-            popup_debug.log_visibility(
-                "exit-hidden",
-                show=False,
-                reason=reason,
-                visible=self._visible,
-                tk_state=after_tk,
-                viewable=after_view,
-                extra=f"current_state={self._current_state!r}",
-            )
+                self._send_renderer({"type": "visibility", "visible": False})
+            state = "exit-hidden"
+        tk_state, viewable = self._debug_tk_state()
+        popup_debug.log_visibility(
+            state,
+            show=bool(show),
+            reason=reason,
+            visible=self._visible,
+            tk_state=tk_state,
+            viewable=viewable,
+            extra=f"current_state={self._current_state!r}",
+        )
+
+    def _debug_tk_state(self) -> tuple[str, str]:
+        try:
+            return str(self._root.state()), str(self._root.winfo_viewable())
+        except tk.TclError:
+            return "", ""
 
     def _handle_window_x(self) -> None:
         if self._hide_on_close:
@@ -488,16 +424,14 @@ class HUD:
         self._handle_close()
 
     def _apply_status(self, state: str, detail: str) -> None:
-        state = state if state in STATE_COLORS else "Listening"
-        color = STATE_COLORS[state]
+        if state not in STATE_COLORS:
+            state = "Listening"
         self._current_state = state
-        self._status_color = color
-        self._status_var.set(state)
-        self._status_label.configure(fg=color)
-        self._dot.itemconfigure(self._dot_id, fill=color)
-        if detail is None:
-            detail = STATE_DEFAULT_DETAIL.get(state, "")
-        self._detail_var.set(detail or STATE_DEFAULT_DETAIL.get(state, ""))
+        self._status_color = STATE_COLORS[state]
+        self._status_detail = detail or STATE_DEFAULT_DETAIL.get(state, "")
+        self._send_renderer(
+            {"type": "status", "status": self._current_state, "detail": self._status_detail}
+        )
 
     def _watch_external_close(self) -> None:
         if self._closing:
@@ -508,7 +442,7 @@ class HUD:
                     self._handle_close()
                     return
             except Exception:
-                pass
+                log.exception("Error checking external HUD close request")
         self._root.after(150, self._watch_external_close)
 
     def _handle_close(self) -> None:
@@ -520,6 +454,8 @@ class HUD:
                 self._on_close()
             except Exception:
                 log.exception("Error in HUD close callback")
+        if self._renderer is not None:
+            self._renderer.close()
         try:
             self._root.destroy()
         except tk.TclError:
@@ -527,7 +463,7 @@ class HUD:
 
     # ------------------------------------------------------------------ run
     def run(self) -> None:
-        """Enter the Tk main loop (blocking, main thread only)."""
+        """Enter the Tk event loop used to serialize state updates."""
         try:
             self._root.mainloop()
         except KeyboardInterrupt:
@@ -536,7 +472,7 @@ class HUD:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    hud = HUD()
+    hud = HUD(start_hidden=False)
     hud.set_status("Listening", "Demo mode")
     hud.set_transcript("Open notepad")
     hud.set_reply("Opening Notepad.")

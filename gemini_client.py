@@ -10,6 +10,7 @@ printed or included in error messages.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import re
 import socket
@@ -19,6 +20,7 @@ from collections import deque
 from typing import Any
 
 import config
+from memory_manager import UserMemory
 from local_commands import guard_llm_action_reply
 
 log = logging.getLogger(__name__)
@@ -167,6 +169,7 @@ class GeminiChat:
         self._client: Any = None
         self._client_lock = threading.Lock()
         self._history: deque[dict[str, str]] = deque(maxlen=config.HISTORY_MAX_MESSAGES)
+        self.memory = UserMemory(extractor=self.extract_profile)
 
     @property
     def is_configured(self) -> bool:
@@ -200,6 +203,56 @@ class GeminiChat:
             )
             for turn in self._history
         ]
+
+    def _system_instruction(self) -> str:
+        system_parts = [config.SYSTEM_PROMPT, _local_context_line()]
+        memory_text = _load_memory_text()
+        if memory_text:
+            system_parts.append(memory_text)
+        profile_text = self.memory.profile_for_prompt()
+        if profile_text:
+            system_parts.append(profile_text)
+        return "\n\n".join(system_parts)
+
+    def extract_profile(self, recent_turns: list[dict[str, str]], current_profile: str) -> str:
+        """Ask the existing Gemini client for a durable profile update without changing chat history."""
+        client = self._get_client()
+        try:
+            from google.genai import types
+        except Exception as exc:
+            raise GeminiNotConfiguredError("The google-genai package is not installed.") from exc
+
+        extraction_prompt = (
+            "Update the user's durable profile using the recent conversation turns and current profile below. "
+            "Return ONLY the complete updated profile.md as Markdown, with these exact sections: "
+            "Facts, Preferences, Projects, Routines, Mood/Patterns, Inside Jokes, Important Dates. "
+            "Save only explicit, durable facts or preferences about the user (including durable projects, routines, "
+            "patterns, jokes, or important dates). Never save one-off commands, requests, questions, temporary "
+            "activities, assistant instructions, or inferred/guessed information. Deduplicate entries and update "
+            "facts or preferences that have changed. Never save passwords, API keys, or secrets. "
+            "If nothing durable is new, return the profile unchanged. Do not include code fences or commentary.\n\n"
+            f"CURRENT PROFILE:\n{current_profile}\n\n"
+            f"RECENT TURNS:\n{json.dumps(recent_turns, ensure_ascii=False)}"
+        )
+        try:
+            response = client.models.generate_content(
+                model=self._model_name,
+                contents=extraction_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        "You are a conservative user-memory profile editor. Follow the requested output format "
+                        "exactly and only record explicit, durable information."
+                    ),
+                    max_output_tokens=1400,
+                    temperature=0.1,
+                ),
+            )
+        except Exception as exc:
+            raise self._error_from_exception(exc) from exc
+        result = getattr(response, "text", None)
+        if not isinstance(result, str) or not result.strip():
+            raise ValueError("Gemini returned an empty user profile.")
+        return result.strip()
 
     def _missing_key_message(self) -> str:
         return (
@@ -266,7 +319,7 @@ class GeminiChat:
         """Send one chat turn with the last 6 messages of history as context."""
         user_text = " ".join((user_text or "").split()).strip()
         if not user_text:
-            raise GeminiRequestError("I didn't catch anything to send.")
+            raise GeminiRequestError("Nothing to send. Say something first.")
 
         if not self.is_configured:
             raise GeminiNotConfiguredError(self._missing_key_message())
@@ -278,7 +331,7 @@ class GeminiChat:
             message = f"Gemini API error: no internet connection ({detail})"
             raise GeminiNetworkError(
                 message,
-                spoken="Gemini API error. I can't reach Gemini because there is no internet connection.",
+                spoken="Gemini API error. Can't reach Gemini, no internet connection.",
             ) from exc
 
         client = self._get_client()
@@ -290,11 +343,7 @@ class GeminiChat:
         contents = self._history_contents(types)
         user_content = types.Content(role="user", parts=[types.Part.from_text(text=user_text)])
 
-        system_parts = [config.SYSTEM_PROMPT, _local_context_line()]
-        memory_text = _load_memory_text()
-        if memory_text:
-            system_parts.append(memory_text)
-        system_instruction = "\n\n".join(system_parts)
+        system_instruction = self._system_instruction()
 
         log.info("Gemini request (%s), history messages=%d", self._model_name, len(self._history))
         try:
@@ -336,7 +385,7 @@ class GeminiChat:
         if not self.is_configured:
             raise GeminiNotConfiguredError(self._missing_key_message())
         if not image_bytes:
-            raise GeminiRequestError("I couldn't capture anything from your screen.")
+            raise GeminiRequestError("Screen capture came back empty. Try again.")
 
         try:
             _has_internet()
@@ -345,7 +394,7 @@ class GeminiChat:
             message = f"Gemini API error: no internet connection ({detail})"
             raise GeminiNetworkError(
                 message,
-                spoken="I can't look at your screen right now because there's no internet.",
+                spoken="Can't look at your screen right now. No internet.",
             ) from exc
 
         client = self._get_client()
@@ -388,7 +437,7 @@ class GeminiChat:
 
         reply = _clean_reply(raw_text or "")
         if not reply:
-            raise GeminiRequestError("I looked at your screen but didn't get a clear answer.")
+            raise GeminiRequestError("I looked. Got nothing useful back. Ask again.")
 
         # Store text-only summary in rolling history (never store raw image bytes in history).
         self._history.append({"role": "user", "text": f"[Screen view] {user_text}"})

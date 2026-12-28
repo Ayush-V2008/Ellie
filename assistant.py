@@ -39,6 +39,7 @@ from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from speech_to_text import SpeechToText, SpeechToTextError
 from tts import TTSPlayer, TTSError
+from wake_aliases import parse_wake_alias
 
 log = logging.getLogger(__name__)
 
@@ -97,71 +98,17 @@ _VISION_PATTERNS = (
     r"\bwhat(?:'s|\s+is)\s+this\s+error\b",
 )
 _VISION_RE = re.compile("|".join(_VISION_PATTERNS), re.IGNORECASE)
-_WAKE_VERIFY_RE = re.compile(r"\b(?:ellie|elly|elli|eli|ali)\b", re.IGNORECASE)
 _COMPLEX_QUESTION_RE = re.compile(
     r"\b(?:explain|why|solve|padhai|exam|code|coding|error)\w*", re.IGNORECASE
 )
-_WAKE_VERIFY_DIRECT_TOKENS = {"ellie", "elly", "elli", "eli", "ali"}
-_WAKE_VERIFY_ALIAS_TOKENS = {"ali", "allie", "ally", "elli", "elly", "aili", "ellie"}
-_WAKE_VERIFY_PHONETIC_JOINED = ("ellie", "i live", "ilive", "ilove", "ileave", "alive")
 _VERIFY_HISTORY_LOCK = threading.Lock()
-
-
-def _levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
-
-
-def _collapse_repeats(word: str) -> str:
-    """allli -> ali, ellie -> elie."""
-    return re.sub(r"(.)\1+", r"\1", word or "")
+_TRANSCRIPT_REVIEW_SECONDS = 2.0
 
 
 def _match_wake_verify_text(text: str) -> tuple[bool, str]:
-    """Return (accepted, reason) for a Whisper wake-verification transcript.
-
-    Only "hey" + an Ellie variant is accepted; empty or unrelated text never is.
-    """
-    cleaned = (text or "").lower().replace("’", "'").replace("'", "")
-    cleaned = re.sub(r"[^a-z0-9\s]+", " ", cleaned)
-    cleaned = " ".join(cleaned.split()).strip()
-    if not cleaned:
-        return False, "empty"
-    tokens = cleaned.split()
-    if tokens[0] != "hey" or len(tokens) < 2:
-        return False, "no_match"
-    rest = tokens[1:]
-    # Explicit "hey <alias>" mishears: accept without fuzzy-distance checks.
-    if len(rest) == 1:
-        tok = rest[0]
-        if tok in _WAKE_VERIFY_ALIAS_TOKENS or _collapse_repeats(tok) in _WAKE_VERIFY_ALIAS_TOKENS:
-            return True, "alias_match"
-    target = _collapse_repeats("ellie")
-    for tok in rest:
-        collapsed = _collapse_repeats(tok)
-        if tok in _WAKE_VERIFY_ALIAS_TOKENS or collapsed in _WAKE_VERIFY_ALIAS_TOKENS:
-            return True, "fuzzy_match"
-        # Phonetic fuzzy match after collapsing repeated letters (allli -> ali ~ elie).
-        if collapsed and _levenshtein(collapsed, target) <= 2:
-            return True, "fuzzy_match"
-    # Multi-word mishears like "Hey, I live" -> tokens ["hey","i","live"].
-    joined = "".join(rest)
-    for phrase in _WAKE_VERIFY_PHONETIC_JOINED:
-        compact = phrase.replace(" ", "")
-        if compact and compact in joined:
-            return True, "fuzzy_match"
-    return False, "no_match"
+    """Return whether the transcript starts with one of Ellie's supported aliases."""
+    alias, _ = parse_wake_alias(text)
+    return (True, "alias_match") if alias is not None else (False, "no_match")
 
 
 def _verify_audio_stats(audio: np.ndarray) -> tuple[float, float, float]:
@@ -290,6 +237,7 @@ class EllieAssistant:
         self._verify_backend = str(getattr(config, "WAKE_VERIFY_BACKEND", "whisper")).strip().lower()
         self.sense_voice = SenseVoiceSTT() if self._verify_backend == "sensevoice" else None
         self.chat = GeminiChat()
+        self.memory = self.chat.memory
         self.local_chat = OllamaChat()
         self.command_handler: LocalCommandHandler | None = None
         self.listener: AudioListener | None = None
@@ -337,6 +285,8 @@ class EllieAssistant:
             self.tts.shutdown()
         except Exception:
             log.debug("TTS shutdown failed", exc_info=True)
+        if config.MEMORY_ENABLED:
+            self.memory.extract()
         log.info("Assistant stopped.")
 
     @property
@@ -617,6 +567,13 @@ class EllieAssistant:
         )
         if stt_ok:
             accepted, reason = _match_wake_verify_text(text)
+            if accepted:
+                alias, remainder = parse_wake_alias(text)
+                log.info(
+                    "WAKE_ALIAS_MATCH (source=verification, alias=%r, remainder=%r).",
+                    alias,
+                    remainder,
+                )
         log.info(
             "WAKE_VERIFY (seq=%s, backend=%s, latency_ms=%d, text=%r, no_speech_prob=%.3f, "
             "custom_score=%.3f, voiced_seconds=%.2f, reason=%s, accepted=%s).",
@@ -659,6 +616,22 @@ class EllieAssistant:
 
     def _on_utterance(self, gen: int, audio) -> None:
         self._events.put(("utterance", gen, audio))
+
+    def submit_typed_command(self, text: str) -> None:
+        command = " ".join((text or "").split()).strip()
+        if not command or self._shutdown.is_set():
+            return
+        with self._gen_lock:
+            self._generation += 1
+            gen = self._generation
+        self.tts.stop()
+        self.hud.clear_followup_countdown()
+        self._events.put(("typed_command", gen, command))
+
+    def cancel_transcript_review(self, generation: int) -> None:
+        if self._shutdown.is_set():
+            return
+        self._events.put(("transcript_review_cancel", int(generation)))
 
     def _queue_timer_done(self) -> None:
         if self._shutdown.is_set():
@@ -926,6 +899,20 @@ class EllieAssistant:
                     self.hud.set_status("Error", "Something went wrong - see console")
                     self._shutdown.wait(1.2)
                     self._restore_listening()
+            elif kind == "typed_command":
+                try:
+                    log.info("Typed command received (chars=%d).", len(event[2]))
+                    self._process_utterance(event[1], None, typed_text=event[2])
+                except Exception as exc:
+                    log.exception("Error while processing typed command")
+                    print(f"[Ellie] Sorry, something went wrong while handling that: {exc}")
+                    self.hud.set_status("Error", "Something went wrong - see console")
+                    self._shutdown.wait(1.2)
+                    self._restore_listening()
+            elif kind == "transcript_review_cancel":
+                if event[1] == self._current_gen():
+                    log.info("Transcript review cancelled (generation=%s).", event[1])
+                    self._restore_listening(event[1])
             elif kind == "cancel":
                 if event[1] == self._current_gen():
                     reason = event[2]
@@ -979,39 +966,83 @@ class EllieAssistant:
             self.hud.show("runtime_error")
 
     # ------------------------------------------------------- utterance handling
-    def _process_utterance(self, gen: int, audio) -> None:
+    def _process_utterance(self, gen: int, audio, *, typed_text: str | None = None) -> None:
         if gen != self._current_gen():
             return
 
-        self.hud.set_status("Thinking", "Transcribing...")
-        try:
-            transcript = self.stt.transcribe(audio)
-        except SpeechToTextError as exc:
-            if gen != self._current_gen() or self._shutdown.is_set():
+        if typed_text is None:
+            self.hud.set_status("Thinking", "Transcribing...")
+            try:
+                transcript = self.stt.transcribe(audio)
+            except SpeechToTextError as exc:
+                if gen != self._current_gen() or self._shutdown.is_set():
+                    return
+                log.error("Speech recognition failed: %s", exc)
+                print(f"[Ellie] Speech recognition error: {exc}")
+                message = (
+                    "Speech recognition is down. First run probably needs internet to grab "
+                    "the model. Check the console and try again."
+                )
+                self.hud.set_reply(message)
+                self._speak_reply(message, gen)
                 return
-            log.error("Speech recognition failed: %s", exc)
-            print(f"[Ellie] Speech recognition error: {exc}")
-            message = (
-                "Speech recognition is unavailable. On first run it needs internet to download "
-                "the model. Please check the console and try again."
-            )
-            self.hud.set_reply(message)
-            self._speak_reply(message, gen)
-            return
+            text = " ".join((transcript.text or "").split()).strip()
+        else:
+            text = " ".join(typed_text.split()).strip()
+            self.hud.set_status("Thinking", "Processing typed command...")
 
-        text = " ".join((transcript.text or "").split()).strip()
         if gen != self._current_gen() or self._shutdown.is_set():
             return
         if not text:
             log.info("Empty transcript; returning to listening.")
-            self.hud.set_reply("I didn't catch that. Try again.")
+            self.hud.set_reply("Hello? Didn't catch that. Try again.")
             self._restore_listening(gen)
             return
 
+        alias, remainder = parse_wake_alias(text)
+        if alias is not None:
+            log.info(
+                "WAKE_ALIAS_MATCH (source=utterance, alias=%r, remainder=%r).",
+                alias,
+                remainder,
+            )
+            popup_debug.event(
+                "WAKE_ALIAS_MATCH",
+                source="utterance",
+                alias=alias,
+                remainder=remainder,
+            )
+            if not remainder:
+                self.hud.set_transcript(text, heard=typed_text is None)
+                print(f"You: {text}")
+                log.info("Wake alias had no command; opening follow-up listening window.")
+                self._start_followup(gen)
+                return
+            text = remainder
+
         popup_debug.set_context(last_transcript=text)
         popup_debug.event("TRANSCRIPT", gen=gen, text=text)
-        self.hud.set_transcript(text)
         print(f"You: {text}")
+        if typed_text is None:
+            log.info("Transcript review started (generation=%s).", gen)
+            self.hud.set_status("Listening", "Review transcript — auto-sends in 2 seconds")
+            self.hud.review_transcript(text, gen, _TRANSCRIPT_REVIEW_SECONDS)
+            return
+
+        self.hud.set_transcript(text, heard=False)
+
+        try:
+            handled_memory, memory_reply = self.memory.handle_command(text)
+        except Exception:
+            log.exception("[memory] local profile command failed")
+            handled_memory, memory_reply = False, ""
+        if handled_memory:
+            if gen != self._current_gen() or self._shutdown.is_set():
+                return
+            self.hud.set_reply(memory_reply)
+            print(f"Ellie (memory): {memory_reply}")
+            self._speak_reply(memory_reply, gen)
+            return
 
         # ---- DISMISS PHRASES: end follow-up immediately ----------------------
         if is_dismiss_phrase(text):
@@ -1036,7 +1067,7 @@ class EllieAssistant:
                 active_mode = self.set_model_mode(requested_mode)
             except Exception as exc:
                 log.exception("Could not switch model mode")
-                reply = f"I couldn't switch to {requested_mode} mode: {exc}"
+                reply = f"Couldn't switch to {requested_mode} mode: {exc}"
             else:
                 reply = self._mode_confirmation(active_mode)
             if gen != self._current_gen() or self._shutdown.is_set():
@@ -1054,13 +1085,13 @@ class EllieAssistant:
             ):
                 if vision_mode == "qwen":
                     msg = (
-                        "Qwen mode is on, and Qwen can't look at your screen. "
-                        "Switch to Gemini or auto mode."
+                        "Qwen mode's on, and Qwen's blind to screens. "
+                        "Switch to Gemini or auto."
                     )
                 else:
                     msg = (
-                        "I'm offline right now, so I can't look at your screen. "
-                        "Qwen can't see images."
+                        "I'm offline, so I can't see your screen. "
+                        "Qwen can't see images either."
                     )
                 log.info("VISION_SKIPPED (mode=%s, reason=%s).", vision_mode, "forced" if vision_mode == "qwen" else "offline")
                 self.hud.set_reply(msg)
@@ -1068,7 +1099,7 @@ class EllieAssistant:
                 return
             log.info("VISION_TRIGGER (generation=%s).", gen)
             if not self.chat.is_configured:
-                msg = "I can't look at your screen without a Gemini API key in the dot env file."
+                msg = "No Gemini API key in the dot env file. I can't see your screen without it."
                 self.hud.set_reply(msg)
                 self._speak_reply(msg, gen)
                 return
@@ -1083,7 +1114,7 @@ class EllieAssistant:
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
                 log.error("VISION_ERROR (generation=%s): %s", gen, exc)
-                fallback = "Sorry Ayush, I couldn't see your screen right now. Try asking again in a second."
+                fallback = "Wow. Asked me to look, then blindfolded me. Try again."
                 self.hud.set_reply(fallback)
                 self._speak_reply(fallback, gen)
                 return
@@ -1194,8 +1225,8 @@ class EllieAssistant:
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
                 message = (
-                    f"Qwen failed to respond ({qwen_exc}). Qwen mode is forced, "
-                    "so I'm not switching to Gemini. Check that Ollama is running."
+                    f"Qwen's not answering ({qwen_exc}). Qwen mode is forced, "
+                    "so no Gemini. Check that Ollama is running."
                 )
                 log.error("Forced Qwen reply failed: %s", qwen_exc)
                 print(f"[Ellie] Qwen error: {qwen_exc}")
@@ -1227,6 +1258,10 @@ class EllieAssistant:
 
         # Defense in depth: no LLM may claim a PC action that local code never ran.
         reply = guard_llm_action_reply(text, reply)
+        try:
+            self.memory.record_turn(text, reply, self.chat.history_messages())
+        except Exception:
+            log.exception("[memory] turn processing failed")
 
         latency_ms = self._log_model_reply(mode, backend, reason, started)
         log.info("BRAIN=%s latency_ms=%d", backend, latency_ms)
