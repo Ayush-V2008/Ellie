@@ -1,0 +1,275 @@
+Ellie ASCII library preview
+=============================
+
+PLAYFUL
+-------
+playful 01
+  (o^.^o)
+   /|\
+
+playful 02
+   .-.
+  (o_O)!
+   /|\
+
+playful 03
+  <(^.^<)
+    /|
+
+playful 04
+  * . *
+ ( ^.^ )
+
+playful 05
+  [=^.^=]
+   /|\
+
+playful 06
+  (o.o)>
+   /|
+
+playful 07
+  (\_/)
+ ( o.o )
+ ( ")(")
+
+playful 08
+   (o_o)
+  <|   |>
+    / \
+
+PROUD
+-----
+proud 01
+   \o/
+    |
+   / \
+
+proud 02
+   .-.
+  (0_0)
+  <|#|>
+
+proud 03
+   __
+  /##\
+ (o^.^o)
+
+proud 04
+  .---.
+ | WIN |
+  '---'
+
+proud 05
+   (^-^)
+  /(   )\
+   /   \
+
+proud 06
+   .-^-.
+  /_|||_\
+  ( ^.^ )
+
+proud 07
+  .----.
+ ( 1st )
+  '----'
+
+proud 08
+   /\
+  /__\
+ (o^.^o)
+
+CARING
+------
+caring 01
+  .---.
+ ( >3< )
+  /   \
+
+caring 02
+   .-.
+  (o.o)
+  (  )>
+
+caring 03
+   __
+  /  \   <3
+ ( .. )
+
+caring 04
+  .--.
+ ( .. )
+ /|  |\
+
+caring 05
+  _ _
+ ( V )
+  \_/
+
+caring 06
+   .-.
+  (o.o)
+  /|_|\
+
+caring 07
+  .----.
+ ( here )
+  '----'
+
+caring 08
+   .--.
+  ( ^.^ )
+  /  <3 \
+
+SLEEPY
+------
+sleepy 01
+  .--.
+ ( -.- )
+  /___\
+
+sleepy 02
+   _.._
+  ( -.- )
+   z z
+
+sleepy 03
+   .-.
+  ( -o- )
+  /|___|\
+
+sleepy 04
+   __
+  (__)\___
+  (_____)  z
+
+sleepy 05
+  (___)
+ ( -.- )
+  /___\
+
+sleepy 06
+   .--.
+  ( u_u )
+   /   \
+
+sleepy 07
+    .-.
+   ( o )
+    `-'
+
+sleepy 08
+  ( -.- )
+  c|___|D
+    |__|
+
+ANNOYED
+-------
+annoyed 01
+   .-.
+  ( >_< )
+   /|\
+
+annoyed 02
+  .----.
+ ( hmph )
+  '----'
+
+annoyed 03
+   >:(
+  /|_|\
+   / \
+
+annoyed 04
+  .-~-.
+ ( -_- )
+  /|\
+
+annoyed 05
+   .--.
+  ( o_O )
+   /___\
+
+annoyed 06
+  [ ! ! ]
+   ( -_- )
+    /|\
+
+annoyed 07
+   .-.
+  ( x_x )
+  _/|\_
+
+annoyed 08
+  .----.
+ ( nope )
+  '----'
+
+ANIMATION: BLINK
+----------------
+blink frame 1
+  .----.
+ (o o)
+  '----'
+
+blink frame 2
+  .----.
+ (- -)
+  '----'
+
+blink frame 3
+  .----.
+ (o o)
+  '----'
+
+ANIMATION: WAVE
+---------------
+wave frame 1
+  .----.
+ ( o.o )/
+  /|   |
+
+wave frame 2
+  .----.
+ ( o.o )\
+  /|   |
+
+wave frame 3
+  .----.
+ ( o.o )/
+  /|   |
+
+ANIMATION: SLEEP
+----------------
+sleep frame 1
+  .----.
+ ( -.- ) [z     ]
+  '----'
+
+sleep frame 2
+  .----.
+ ( -.- ) [Z z   ]
+  '----'
+
+sleep frame 3
+  .----.
+ ( -.- ) [Z z Z ]
+  '----'
+
+ANIMATION: SPARKLE
+------------------
+sparkle frame 1
+   * . *
+  ( o.o )
+   '---'
+
+sparkle frame 2
+   . * .
+  ( o.o )
+   '---'
+
+sparkle frame 3
+   * . *
+  ( o.o )
+   '---'
