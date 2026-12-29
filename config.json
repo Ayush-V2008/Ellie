@@ -1,3 +1,4 @@
 {
-  "mode": "gemini"
+  "mode": "gemini",
+  "popup_panel_side": "RIGHT"
 }

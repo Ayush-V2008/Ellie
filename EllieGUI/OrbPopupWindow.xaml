@@ -6,15 +6,10 @@
         WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
         ShowActivated="False" Topmost="True" AllowsTransparency="True"
         Background="Transparent" WindowStartupLocation="Manual">
-  <Grid x:Name="LayoutRoot" Background="Transparent"
-        MouseEnter="LayoutRoot_MouseEnter" MouseLeave="LayoutRoot_MouseLeave">
-    <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="92"/>
-      <ColumnDefinition Width="12"/>
-      <ColumnDefinition Width="Auto"/>
-    </Grid.ColumnDefinitions>
+  <Canvas x:Name="LayoutRoot" Background="Transparent"
+          MouseEnter="LayoutRoot_MouseEnter" MouseLeave="LayoutRoot_MouseLeave">
 
-    <Canvas x:Name="OrbSurface" Grid.Column="0" Width="92" Height="92"
+    <Canvas x:Name="OrbSurface" Width="92" Height="92"
             HorizontalAlignment="Left" VerticalAlignment="Bottom"
             Background="Transparent" MouseLeftButtonDown="OrbSurface_MouseLeftButtonDown"
           MouseLeftButtonUp="OrbSurface_MouseLeftButtonUp"
@@ -214,5 +209,5 @@
                    Foreground="#AAB8C1" TextWrapping="Wrap"/>
       </Grid>
     </Border>
-  </Grid>
+  </Canvas>
 </Window>

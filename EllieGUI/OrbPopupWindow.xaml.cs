@@ -38,6 +38,7 @@ public partial class OrbPopupWindow : Window
     private readonly DispatcherTimer _countdownTimer;
     private readonly DispatcherTimer _transcriptReviewTimer;
     private readonly List<string> _typedHistory = [];
+    private readonly string _settingsPath;
     private readonly SolidColorBrush _orbBrush = new(Color.FromRgb(57, 229, 140));
     private readonly SolidColorBrush _rimBrush = new(Color.FromArgb(78, 238, 255, 249));
     private readonly SolidColorBrush _statusBrush = new(Color.FromRgb(57, 229, 140));
@@ -61,6 +62,7 @@ public partial class OrbPopupWindow : Window
     private bool _transcriptReviewHoverExtended;
     private bool _settingInputText;
     private bool _replaceTranscriptOnNextKey;
+    private PopupPanelSide _panelSide = PopupPanelSide.Right;
     private bool _dragCandidate;
     private bool _typedInputHotkeyRegistered;
     private PopupInputMode _inputMode;
@@ -82,6 +84,8 @@ public partial class OrbPopupWindow : Window
     public OrbPopupWindow()
     {
         InitializeComponent();
+        _settingsPath = PopupPlacementSettings.FindSettingsPath();
+        _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);
         OrbBase.Stroke = _orbBrush;
         OuterBloom.Stroke = _orbBrush;
         IdleRim.Stroke = _orbBrush;
@@ -526,6 +530,7 @@ public partial class OrbPopupWindow : Window
         _collapsePanelTimer.Stop();
         if (_inputMode == PopupInputMode.None)
             ShowInlineInput();
+        _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);
         _panelExpanded = true;
         TextPanel.Visibility = Visibility.Visible;
         SetWindowBounds(expanded: true);
@@ -550,59 +555,131 @@ public partial class OrbPopupWindow : Window
     private bool IsPointerInsideWindow()
         => LayoutRoot.IsMouseOver;
 
-    private double AvailablePanelWidth(bool growsLeft)
-    {
-        var room = growsLeft
-            ? _orbLeft - _workArea.Left - PanelGap - 8
-            : _workArea.Right - (_orbLeft + OrbWindowSize) - PanelGap - 8;
-        return Math.Max(0, Math.Min(PanelMaxWidth, room));
-    }
-
     private void SetWindowBounds(bool expanded)
     {
-        var growsLeft = _orbLeft + OrbWindowSize / 2 >= _workArea.Left + _workArea.Width / 2;
-        var growsUp = _orbTop + OrbWindowSize / 2 >= _workArea.Top + _workArea.Height / 2;
-        var panelWidth = expanded ? AvailablePanelWidth(growsLeft) : 0;
-        var showPanel = expanded && panelWidth > 0;
-        var panelRoomHeight = growsUp
-            ? _orbTop + OrbWindowSize - _workArea.Top
-            : _workArea.Bottom - _orbTop;
-        var panelMaxHeight = Math.Max(OrbWindowSize, Math.Min(PanelMaxHeight, panelRoomHeight));
-
-        LayoutRoot.ColumnDefinitions[0].Width = new GridLength(
-            showPanel && growsLeft ? panelWidth : OrbWindowSize);
-        LayoutRoot.ColumnDefinitions[1].Width = new GridLength(showPanel ? PanelGap : 0);
-        LayoutRoot.ColumnDefinitions[2].Width = new GridLength(
-            showPanel ? (growsLeft ? OrbWindowSize : panelWidth) : 0);
-        Grid.SetColumn(OrbSurface, showPanel && growsLeft ? 2 : 0);
-        Grid.SetColumn(TextPanel, showPanel && growsLeft ? 0 : 2);
-        OrbSurface.VerticalAlignment = growsUp ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        TextPanel.VerticalAlignment = growsUp ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        TextPanel.HorizontalAlignment = growsLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        if (!showPanel)
-            TextPanel.Visibility = Visibility.Collapsed;
-
-        Width = OrbWindowSize + (showPanel ? PanelGap + panelWidth : 0);
-        if (showPanel)
+        if (!expanded)
         {
-            TextPanel.Width = panelWidth;
-            TextPanel.MaxHeight = panelMaxHeight;
-            ConversationScroll.MaxHeight = panelMaxHeight - 88;
-            TextPanel.Measure(new Size(panelWidth, panelMaxHeight));
-            Height = Math.Max(OrbWindowSize, Math.Min(panelMaxHeight, TextPanel.DesiredSize.Height));
-            TextPanel.MaxHeight = Height;
-            ConversationScroll.MaxHeight = Math.Max(
-                0,
-                Height - (InputHint.Visibility == Visibility.Visible ? 88 : 66));
+            TextPanel.Visibility = Visibility.Collapsed;
+            Width = LayoutRoot.Width = OrbWindowSize;
+            Height = LayoutRoot.Height = OrbWindowSize;
+            Canvas.SetLeft(OrbSurface, 0);
+            Canvas.SetTop(OrbSurface, 0);
+            Left = _orbLeft;
+            Top = _orbTop;
+            return;
+        }
+
+        var side = _panelSide;
+        double panelLeft;
+        double panelTop;
+        double panelWidth;
+        double panelHeight;
+
+        if (side is PopupPanelSide.Left or PopupPanelSide.Right)
+        {
+            var opposite = side == PopupPanelSide.Left
+                ? PopupPanelSide.Right
+                : PopupPanelSide.Left;
+            if (AvailablePanelSpace(side) < PanelMaxWidth
+                && AvailablePanelSpace(opposite) >= PanelMaxWidth)
+                side = opposite;
+            else if (AvailablePanelSpace(side) < PanelMaxWidth
+                && AvailablePanelSpace(opposite) > AvailablePanelSpace(side))
+                side = opposite;
+
+            panelWidth = Math.Min(PanelMaxWidth, AvailablePanelSpace(side));
+            if (panelWidth <= 0)
+            {
+                SetWindowBounds(expanded: false);
+                return;
+            }
+            panelHeight = MeasurePanelHeight(panelWidth, Math.Min(PanelMaxHeight, _workArea.Height));
+            panelLeft = side == PopupPanelSide.Left
+                ? _orbLeft - PanelGap - panelWidth
+                : _orbLeft + OrbWindowSize + PanelGap;
+            panelTop = Clamp(
+                _orbTop + (OrbWindowSize - panelHeight) / 2,
+                _workArea.Top,
+                _workArea.Bottom - panelHeight);
         }
         else
         {
-            Height = OrbWindowSize;
+            panelWidth = Math.Min(PanelMaxWidth, _workArea.Width);
+            var preferredHeight = MeasurePanelHeight(panelWidth, PanelMaxHeight);
+            var opposite = side == PopupPanelSide.Top
+                ? PopupPanelSide.Bottom
+                : PopupPanelSide.Top;
+            var sideRoom = AvailablePanelSpace(side);
+            var oppositeRoom = AvailablePanelSpace(opposite);
+            if (preferredHeight > sideRoom
+                && (oppositeRoom >= preferredHeight || oppositeRoom > sideRoom))
+                side = opposite;
+
+            var panelMaxHeight = Math.Min(PanelMaxHeight, AvailablePanelSpace(side));
+            if (panelWidth <= 0 || panelMaxHeight <= 0)
+            {
+                SetWindowBounds(expanded: false);
+                return;
+            }
+            panelHeight = MeasurePanelHeight(panelWidth, panelMaxHeight);
+            panelLeft = Clamp(
+                _orbLeft + (OrbWindowSize - panelWidth) / 2,
+                _workArea.Left,
+                _workArea.Right - panelWidth);
+            panelTop = side == PopupPanelSide.Top
+                ? _orbTop - PanelGap - panelHeight
+                : _orbTop + OrbWindowSize + PanelGap;
         }
 
-        Left = showPanel && growsLeft ? _orbLeft + OrbWindowSize - Width : _orbLeft;
-        Top = showPanel && growsUp ? _orbTop + OrbWindowSize - Height : _orbTop;
+        TextPanel.Visibility = Visibility.Visible;
+        TextPanel.Width = panelWidth;
+        TextPanel.Height = panelHeight;
+        TextPanel.MaxHeight = panelHeight;
+        ConversationScroll.MaxHeight = Math.Max(
+            0,
+            panelHeight - (InputHint.Visibility == Visibility.Visible ? 88 : 66));
+        SetPopupBounds(panelLeft, panelTop, panelWidth, panelHeight);
     }
+
+    private double AvailablePanelSpace(PopupPanelSide side) => side switch
+    {
+        PopupPanelSide.Top => Math.Max(0, _orbTop - _workArea.Top - PanelGap),
+        PopupPanelSide.Bottom => Math.Max(0, _workArea.Bottom - (_orbTop + OrbWindowSize) - PanelGap),
+        PopupPanelSide.Left => Math.Max(0, _orbLeft - _workArea.Left - PanelGap),
+        PopupPanelSide.Right => Math.Max(0, _workArea.Right - (_orbLeft + OrbWindowSize) - PanelGap),
+        _ => 0
+    };
+
+    private double MeasurePanelHeight(double width, double maxHeight)
+    {
+        TextPanel.Width = width;
+        TextPanel.Height = double.NaN;
+        TextPanel.MaxHeight = maxHeight;
+        ConversationScroll.MaxHeight = Math.Max(
+            0,
+            maxHeight - (InputHint.Visibility == Visibility.Visible ? 88 : 66));
+        TextPanel.Measure(new Size(width, maxHeight));
+        return Math.Clamp(TextPanel.DesiredSize.Height, 0, maxHeight);
+    }
+
+    private void SetPopupBounds(double panelLeft, double panelTop, double panelWidth, double panelHeight)
+    {
+        var left = Math.Min(_orbLeft, panelLeft);
+        var top = Math.Min(_orbTop, panelTop);
+        var right = Math.Max(_orbLeft + OrbWindowSize, panelLeft + panelWidth);
+        var bottom = Math.Max(_orbTop + OrbWindowSize, panelTop + panelHeight);
+        Width = LayoutRoot.Width = right - left;
+        Height = LayoutRoot.Height = bottom - top;
+        Left = left;
+        Top = top;
+        Canvas.SetLeft(OrbSurface, _orbLeft - left);
+        Canvas.SetTop(OrbSurface, _orbTop - top);
+        Canvas.SetLeft(TextPanel, panelLeft - left);
+        Canvas.SetTop(TextPanel, panelTop - top);
+    }
+
+    private static double Clamp(double value, double minimum, double maximum)
+        => Math.Clamp(value, minimum, Math.Max(minimum, maximum));
 
     private void UpdateWorkArea()
     {
@@ -686,10 +763,8 @@ public partial class OrbPopupWindow : Window
         try
         {
             DragMove();
-            var orbLeft = Left + (Grid.GetColumn(OrbSurface) == 2 ? Width - OrbWindowSize : 0);
-            var orbTop = Top + (OrbSurface.VerticalAlignment == VerticalAlignment.Bottom
-                ? Height - OrbWindowSize
-                : 0);
+            var orbLeft = Left + Canvas.GetLeft(OrbSurface);
+            var orbTop = Top + Canvas.GetTop(OrbSurface);
             _orbLeft = Math.Clamp(orbLeft, _workArea.Left,
                 Math.Max(_workArea.Left, _workArea.Right - OrbWindowSize));
             _orbTop = Math.Clamp(orbTop, _workArea.Top,

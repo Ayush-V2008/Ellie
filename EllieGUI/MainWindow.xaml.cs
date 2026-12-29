@@ -54,6 +54,13 @@ public partial class MainWindow : Window
         InitializeComponent();
         _repositoryRoot = FindRepositoryRoot();
         _startEllieOnLoad = startEllieOnLoad;
+        PanelPositionSelector.SelectedItem = PanelPositionSelector.Items
+            .Cast<ComboBoxItem>()
+            .First(item => string.Equals(
+                item.Content?.ToString(),
+                PopupPlacementSettings.ReadPanelSide(IOPath.Combine(_repositoryRoot, "config.json")).ToString(),
+                StringComparison.OrdinalIgnoreCase));
+        PanelPositionSelector.SelectionChanged += PanelPositionSelector_SelectionChanged;
         _bootTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _bootTimer.Tick += BootTimer_Tick;
         _backendTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -359,6 +366,18 @@ public partial class MainWindow : Window
             Owner = this
         };
         placement.ShowDialog();
+    }
+
+    private void PanelPositionSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PanelPositionSelector.SelectedItem is not ComboBoxItem selected
+            || !Enum.TryParse<PopupPanelSide>(selected.Content?.ToString(), ignoreCase: true, out var side)
+            || !Enum.IsDefined(side))
+            return;
+
+        PopupPlacementSettings.SavePanelSide(
+            IOPath.Combine(_repositoryRoot, "config.json"),
+            side);
     }
 
     private static void ReloadPopupPosition()

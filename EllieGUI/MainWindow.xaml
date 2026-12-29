@@ -175,6 +175,7 @@
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <StackPanel Orientation="Vertical" VerticalAlignment="Center">
         <TextBlock Text="ELLIE" FontSize="20" FontWeight="Bold" Foreground="#E8F0ED"/>
@@ -185,17 +186,28 @@
         <TextBlock x:Name="StatusText" Text="Offline" FontSize="11" FontWeight="Bold"
                    Foreground="#68736F" VerticalAlignment="Center"/>
       </Border>
-      <Button Grid.Column="2" Content="PLACEMENT" Style="{StaticResource ButtonBase}"
+      <StackPanel Grid.Column="2" Orientation="Vertical" Margin="0,0,12,0"
+                  VerticalAlignment="Center">
+        <TextBlock Text="PANEL POSITION" FontSize="8" FontWeight="Bold"
+                   Foreground="#52625C" Margin="1,0,0,3"/>
+        <ComboBox x:Name="PanelPositionSelector" Width="132" Height="32">
+          <ComboBoxItem Content="TOP"/>
+          <ComboBoxItem Content="BOTTOM"/>
+          <ComboBoxItem Content="LEFT"/>
+          <ComboBoxItem Content="RIGHT"/>
+        </ComboBox>
+      </StackPanel>
+      <Button Grid.Column="3" Content="PLACEMENT" Style="{StaticResource ButtonBase}"
               Padding="13,10" Margin="0,0,8,0" Click="Placement_Click"/>
-      <Button Grid.Column="3" Content="HELP" Style="{StaticResource ButtonBase}"
+      <Button Grid.Column="4" Content="HELP" Style="{StaticResource ButtonBase}"
               Padding="18,10" Click="Help_Click"/>
-      <Button Grid.Column="4" Content="—" Style="{StaticResource ButtonBase}"
+      <Button Grid.Column="5" Content="—" Style="{StaticResource ButtonBase}"
               Padding="12,8" Margin="8,0,0,0" ToolTip="Minimize"
               Click="Minimize_Click"/>
-      <Button x:Name="MaximizeButton" Grid.Column="5" Content="□"
+      <Button x:Name="MaximizeButton" Grid.Column="6" Content="□"
               Style="{StaticResource ButtonBase}" Padding="12,8" Margin="5,0,0,0"
               ToolTip="Maximize / restore" Click="Maximize_Click"/>
-      <Button Grid.Column="6" Content="×" Style="{StaticResource ButtonBase}"
+      <Button Grid.Column="7" Content="×" Style="{StaticResource ButtonBase}"
               Padding="12,8" Margin="5,0,0,0" ToolTip="Close"
               Click="Close_Click"/>
     </Grid>
