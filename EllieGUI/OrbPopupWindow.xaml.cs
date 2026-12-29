@@ -22,9 +22,12 @@ public partial class OrbPopupWindow : Window
 
     private const double OrbWindowSize = 92;
     private const double PanelGap = 12;
-    private const double PanelMaxWidth = 360;
-    private const double PanelMaxHeight = 320;
+    private const double PanelMaxWidth = 340;
+    private const double PanelMaxHeight = 300;
     private const double WorkAreaGap = 12;
+    private const double InitialHorizontalOffset = 150;
+    private const double InitialBottomLift = 64;
+    private const double TranscriptReviewHoverSeconds = 5.0;
     private static readonly Duration StateTransition = new(TimeSpan.FromMilliseconds(320));
     private const uint AppBarGetTaskbarPosition = 5;
     private const int TypedInputHotkeyId = 0xE114;
@@ -55,6 +58,8 @@ public partial class OrbPopupWindow : Window
     private bool _userScrolledUp;
     private bool _inputActive;
     private bool _transcriptReviewPaused;
+    private bool _transcriptReviewSubmitting;
+    private bool _transcriptReviewHoverExtended;
     private bool _settingInputText;
     private bool _replaceTranscriptOnNextKey;
     private bool _dragCandidate;
@@ -270,6 +275,14 @@ public partial class OrbPopupWindow : Window
             state = "Idle";
         PanelStatus.Text = state;
         PanelDetail.Text = detail;
+        if (state != "Listening")
+        {
+            // States are exclusive: never let a stale follow-up countdown
+            // overwrite Reviewing / Executing / Speaking / Idle.
+            _countdownTimer.Stop();
+            _countdownEndsAt = 0;
+            _countdownDuration = 0;
+        }
         SetState(state);
     }
 
@@ -287,8 +300,8 @@ public partial class OrbPopupWindow : Window
 
         var active = state switch
         {
-            "Listening" => ListeningGroup,
-            "Thinking" => ThinkingGroup,
+            "Listening" or "Reviewing" => ListeningGroup,
+            "Thinking" or "Executing" => ThinkingGroup,
             "Speaking" => SpeakingGroup,
             _ => null
         };
@@ -310,8 +323,8 @@ public partial class OrbPopupWindow : Window
         AnimateOpacity(GlassHighlight, paused ? 0.22 : 0.72);
         AnimateScale(OrbBreath, state switch
         {
-            "Listening" => (0.985, 1.025, 1.85),
-            "Thinking" => (0.99, 1.02, 1.3),
+            "Listening" or "Reviewing" => (0.985, 1.025, 1.85),
+            "Thinking" or "Executing" => (0.99, 1.02, 1.3),
             "Speaking" => (0.965, 1.045, 0.72),
             "Idle" or "Starting" => (0.992, 1.012, 3.2),
             _ => (1, 1, 1)
@@ -335,8 +348,8 @@ public partial class OrbPopupWindow : Window
 
     private static Color StateColor(string state) => state switch
     {
-        "Listening" => Color.FromRgb(99, 216, 255),
-        "Thinking" => Color.FromRgb(178, 138, 255),
+        "Listening" or "Reviewing" => Color.FromRgb(99, 216, 255),
+        "Thinking" or "Executing" => Color.FromRgb(178, 138, 255),
         "Speaking" => Color.FromRgb(68, 224, 184),
         "Paused" => Color.FromRgb(245, 185, 66),
         "Error" => Color.FromRgb(255, 93, 93),
@@ -481,6 +494,10 @@ public partial class OrbPopupWindow : Window
         _hideTimer.Stop();
         _collapsePanelTimer.Stop();
         _transcriptReviewTimer.Stop();
+        _transcriptReviewEndsAt = 0;
+        _transcriptReviewPaused = false;
+        _transcriptReviewSubmitting = false;
+        _transcriptReviewHoverExtended = false;
         _panelExpanded = false;
         _inputMode = PopupInputMode.None;
         _inputActive = false;
@@ -495,7 +512,7 @@ public partial class OrbPopupWindow : Window
     {
         _hideTimer.Stop();
         _collapsePanelTimer.Stop();
-        PauseTranscriptReview();
+        ExtendTranscriptReviewForHover();
         if (!_panelExpanded)
         {
             _hoverIntentTimer.Stop();
@@ -510,9 +527,13 @@ public partial class OrbPopupWindow : Window
     private void LayoutRoot_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
         _hoverIntentTimer.Stop();
-        ResumeTranscriptReview();
-        if (_inputMode == PopupInputMode.TranscriptReview)
+        if (_inputMode == PopupInputMode.TranscriptReview
+            && !CommandInput.IsKeyboardFocusWithin)
+        {
+            // Leaving before expiry keeps the original deadline. While the
+            // input is focused, the editing pause remains in effect.
             _inputActive = false;
+        }
         if (_panelExpanded)
         {
             _hideTimer.Stop();
@@ -614,8 +635,11 @@ public partial class OrbPopupWindow : Window
         var initial = _orbLeft == 0 && _orbBottom == 0;
         if (initial)
         {
-            _orbLeft = _workArea.Left + (_workArea.Width - OrbWindowSize) / 2;
-            _orbBottom = _workArea.Bottom - WorkAreaGap;
+            // Keep the popup clear of the bottom-right corner/send area.
+            _orbLeft = _workArea.Left + Math.Max(
+                0,
+                (_workArea.Width - OrbWindowSize) / 2 - InitialHorizontalOffset);
+            _orbBottom = _workArea.Bottom - WorkAreaGap - InitialBottomLift;
         }
         SetWindowBounds(expanded: _panelExpanded);
     }
@@ -682,7 +706,7 @@ public partial class OrbPopupWindow : Window
             _inputMode = PopupInputMode.Inline;
             SetInputText(PanelTranscript.Text);
             _replaceTranscriptOnNextKey = CommandInput.Text.Length > 0;
-            InputHint.Text = "Enter to send · Esc to hide · Up/Down for history";
+            InputHint.Text = "Enter to send | Esc to hide | Up/Down for history";
         }
         PanelTranscript.Visibility = Visibility.Collapsed;
         CommandInput.Visibility = Visibility.Visible;
@@ -720,6 +744,8 @@ public partial class OrbPopupWindow : Window
         _inputActive = false;
         _transcriptReviewGeneration = generation;
         _transcriptReviewPaused = false;
+        _transcriptReviewSubmitting = false;
+        _transcriptReviewHoverExtended = false;
         _replaceTranscriptOnNextKey = false;
         PanelTranscript.Text = text;
         PanelTranscript.Visibility = Visibility.Collapsed;
@@ -730,9 +756,6 @@ public partial class OrbPopupWindow : Window
         _historyIndex = _typedHistory.Count;
         _historyDraft = text;
         _transcriptReviewRemaining = Math.Max(0.1, seconds);
-        _transcriptReviewEndsAt =
-            Environment.TickCount64 / 1000.0 + _transcriptReviewRemaining;
-        InputHint.Text = "Auto-send in 2s · click/type to edit · Enter now · Esc cancels";
 
         if (!IsVisible)
         {
@@ -744,7 +767,6 @@ public partial class OrbPopupWindow : Window
         if (IsPointerInsideWindow())
         {
             ShowPanel();
-            PauseTranscriptReview();
         }
         else
         {
@@ -752,13 +774,64 @@ public partial class OrbPopupWindow : Window
             TextPanel.Visibility = Visibility.Collapsed;
             SetWindowBounds(expanded: false);
         }
+
+        // The normal countdown starts immediately even while hovered. A first
+        // hover extends it once to 5s; focus inside the editor is the only
+        // indefinite pause.
+        StartTranscriptReviewCountdown(seconds);
+        if (CommandInput.IsKeyboardFocusWithin)
+            PauseTranscriptReview();
+        else if (IsPointerInsideWindow())
+            ExtendTranscriptReviewForHover();
+        else
+        {
+            // A popup can appear directly under a stationary pointer without a
+            // MouseEnter event. Re-check after layout so that first hover still
+            // gets its one 5s extension.
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_inputMode == PopupInputMode.TranscriptReview
+                    && !_transcriptReviewSubmitting
+                    && !CommandInput.IsKeyboardFocusWithin
+                    && IsPointerInsideWindow())
+                    ExtendTranscriptReviewForHover();
+            }), DispatcherPriority.Loaded);
+        }
+    }
+
+    private void ExtendTranscriptReviewForHover()
+    {
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewSubmitting
+            || _transcriptReviewHoverExtended)
+            return;
+        _transcriptReviewHoverExtended = true;
+        if (_transcriptReviewPaused)
+            return;
+        StartTranscriptReviewCountdown(TranscriptReviewHoverSeconds);
+    }
+
+    private void StartTranscriptReviewCountdown(double seconds)
+    {
+        // Single timer: always cancel the previous countdown before starting.
+        _transcriptReviewTimer.Stop();
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewSubmitting
+            || _transcriptReviewPaused)
+            return;
+        _transcriptReviewRemaining = Math.Max(0.1, seconds);
+        _transcriptReviewEndsAt =
+            Environment.TickCount64 / 1000.0 + _transcriptReviewRemaining;
+        InputHint.Visibility = Visibility.Visible;
         _transcriptReviewTimer.Start();
         UpdateTranscriptReview();
     }
 
     private void UpdateTranscriptReview()
     {
-        if (_inputMode != PopupInputMode.TranscriptReview || _transcriptReviewPaused)
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewPaused
+            || _transcriptReviewSubmitting)
         {
             _transcriptReviewTimer.Stop();
             return;
@@ -770,9 +843,14 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewRemaining = remaining;
         var seconds = (int)Math.Ceiling(remaining);
         InputHint.Text =
-            $"Auto-send in {seconds}s · click/type to edit · Enter now · Esc cancels";
+            $"Sending in {seconds}s... | click/type to edit | Enter now | Esc cancels";
         if (remaining <= 0)
         {
+            _transcriptReviewTimer.Stop();
+            _transcriptReviewEndsAt = 0;
+            if (_transcriptReviewSubmitting)
+                return;
+            _transcriptReviewSubmitting = true;
             var text = CommandInput.Text.Trim();
             if (text.Length > 0)
                 SubmitTypedCommand(text);
@@ -783,25 +861,32 @@ public partial class OrbPopupWindow : Window
 
     private void PauseTranscriptReview()
     {
-        if (_inputMode != PopupInputMode.TranscriptReview || _transcriptReviewPaused)
+        if (_inputMode != PopupInputMode.TranscriptReview || _transcriptReviewSubmitting)
             return;
+        if (_transcriptReviewPaused)
+        {
+            _transcriptReviewTimer.Stop();
+            return;
+        }
         _transcriptReviewRemaining = Math.Max(
             0,
             _transcriptReviewEndsAt - Environment.TickCount64 / 1000.0);
         _transcriptReviewPaused = true;
         _transcriptReviewTimer.Stop();
-        InputHint.Text = "Auto-send paused · Enter to send · Esc cancels";
+        InputHint.Visibility = Visibility.Visible;
+        InputHint.Text = "Editing transcript - auto-send paused | Enter sends now | Esc cancels";
     }
 
     private void ResumeTranscriptReview()
     {
-        if (_inputMode != PopupInputMode.TranscriptReview || !_transcriptReviewPaused)
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewSubmitting)
             return;
+        // Focus-out is the only path that starts a fresh 5s countdown and it
+        // also consumes the single hover extension for this popup.
         _transcriptReviewPaused = false;
-        _transcriptReviewEndsAt =
-            Environment.TickCount64 / 1000.0 + _transcriptReviewRemaining;
-        _transcriptReviewTimer.Start();
-        UpdateTranscriptReview();
+        _transcriptReviewHoverExtended = true;
+        StartTranscriptReviewCountdown(TranscriptReviewHoverSeconds);
     }
 
     private void CommandInput_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -817,7 +902,7 @@ public partial class OrbPopupWindow : Window
     private void CommandInput_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         _inputActive = false;
-        if (_inputMode == PopupInputMode.TranscriptReview && !IsPointerInsideWindow())
+        if (_inputMode == PopupInputMode.TranscriptReview)
             ResumeTranscriptReview();
     }
 
@@ -900,6 +985,9 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewTimer.Stop();
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
+        _transcriptReviewHoverExtended = false;
+        if (_inputMode == PopupInputMode.TranscriptReview)
+            _transcriptReviewSubmitting = true;
         if (_typedHistory.Count == 0 || _typedHistory[^1] != text)
             _typedHistory.Add(text);
         if (_typedHistory.Count > 100)
@@ -943,6 +1031,8 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewTimer.Stop();
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
+        _transcriptReviewSubmitting = false;
+        _transcriptReviewHoverExtended = false;
         _inputActive = false;
         _inputMode = PopupInputMode.None;
         HideInput(clearText: true);
@@ -1003,6 +1093,13 @@ public partial class OrbPopupWindow : Window
 
     private void StartCountdown(double seconds)
     {
+        _countdownTimer.Stop();
+        if (PanelStatus.Text != "Listening")
+        {
+            _countdownEndsAt = 0;
+            _countdownDuration = 0;
+            return;
+        }
         _countdownDuration = Math.Max(0.1, seconds);
         _countdownEndsAt = Environment.TickCount64 / 1000.0 + _countdownDuration;
         _countdownTimer.Start();
@@ -1012,16 +1109,22 @@ public partial class OrbPopupWindow : Window
     private void ClearCountdown()
     {
         _countdownTimer.Stop();
-        PanelDetail.Text = "";
+        _countdownEndsAt = 0;
+        _countdownDuration = 0;
+        if (PanelStatus.Text == "Listening")
+            PanelDetail.Text = "";
     }
 
     private void UpdateCountdown()
     {
-        if (_countdownEndsAt <= 0)
+        if (_countdownEndsAt <= 0 || PanelStatus.Text != "Listening")
+        {
+            _countdownTimer.Stop();
+            _countdownEndsAt = 0;
             return;
+        }
         var remaining = Math.Max(0, _countdownEndsAt - Environment.TickCount64 / 1000.0);
-        if (PanelStatus.Text == "Listening")
-            PanelDetail.Text = $"Listening for follow-up... {Math.Ceiling(remaining)}s";
+        PanelDetail.Text = $"Listening for follow-up... {Math.Ceiling(remaining)}s";
         if (remaining <= 0)
         {
             _countdownEndsAt = 0;
