@@ -228,6 +228,10 @@ def main() -> int:
         if hud is not None:
             hud.show("f9")
 
+    def on_reload_popup_position() -> None:
+        if hud is not None:
+            hud.reload_popup_anchor()
+
     def should_close() -> bool:
         return quit_event.is_set()
 
@@ -272,6 +276,7 @@ def main() -> int:
         on_open_logs=lambda: _open_logs(log_path),
         on_quit=request_quit,
         on_focus_hud=on_focus_hud,
+        on_reload_popup_position=on_reload_popup_position,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",

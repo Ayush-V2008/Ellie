@@ -163,6 +163,7 @@ class HUD:
         self._countdown_detail = ""
         self._review_generation: int | None = None
         self._renderer_failed = False
+        self._popup_anchor = config.load_popup_anchor()
 
         self._root = tk.Tk()
         self._root.title(config.APP_NAME)
@@ -179,6 +180,7 @@ class HUD:
         self._send_renderer(
             {"type": "status", "status": self._current_state, "detail": self._status_detail}
         )
+        self._send_popup_anchor()
         self._send_renderer({"type": "transcript", "text": self._transcript, "heard": False})
         self._send_renderer({"type": "reply", "text": self._reply})
         if start_hidden:
@@ -210,6 +212,13 @@ class HUD:
                 log.error("Could not update Ellie popup renderer: %s", exc)
                 self._renderer_failed = True
 
+    def _send_popup_anchor(self) -> None:
+        if self._popup_anchor is None:
+            self._send_renderer({"type": "anchor", "default": True})
+            return
+        x, y = self._popup_anchor
+        self._send_renderer({"type": "anchor", "x": x, "y": y})
+
     # ------------------------------------------------------- thread-safe API
     def set_status(self, state: str, detail: str = "") -> None:
         self._queue.put(("status", state, detail))
@@ -234,6 +243,9 @@ class HUD:
 
     def hide(self) -> None:
         self._queue.put(("visibility", False, ""))
+
+    def reload_popup_anchor(self) -> None:
+        self._queue.put(("anchor", config.load_popup_anchor(), ""))
 
     def start_followup_countdown(self, duration_seconds: float) -> None:
         self._queue.put(("countdown_start", float(duration_seconds), ""))
@@ -291,6 +303,9 @@ class HUD:
                     self._send_renderer({"type": "reply", "text": self._reply})
                 elif kind == "visibility":
                     self._apply_visibility(bool(value), extra or "other")
+                elif kind == "anchor":
+                    self._popup_anchor = value
+                    self._send_popup_anchor()
                 elif kind == "countdown_start":
                     duration = max(0.1, float(value))
                     self._countdown_total = duration
