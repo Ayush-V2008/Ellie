@@ -27,14 +27,25 @@ public partial class MainWindow : Window
     private const int QuitBackendCommand = 1003;
     private const int FocusHudCommand = 1004;
     private const int ReloadPopupPositionCommand = 1005;
-    private const double BackendStartupTimeoutSeconds = 90;
+    private const int BackendPausedFlag = 1;
+    private const int BackendReadyFlag = 2;
+    private const int BackendStartupCompleteFlag = 4;
+    private const int BackendStartupFailedFlag = 8;
+    private const int MaxAutomaticRestarts = 4;
+    private const double BackendStartupTimeoutSeconds = 180;
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
     private readonly Stopwatch _bootClock = new();
     private readonly List<Line> _waveLines = [];
     private readonly string _repositoryRoot;
-    private readonly bool _startEllieOnLoad;
     private Process? _backendProcess;
+    private int _backendPid;
+    private int _healthFailures;
+    private int _restartAttempts;
+    private DateTime _nextRestartAt;
+    private DateTime _healthySince;
+    private string _pendingRestartReason = "";
+    private bool _watchdogEnabled;
     private string _visualState = "Offline";
     private bool _ready;
     private bool _paused;
@@ -43,8 +54,13 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowW(string? className, string? windowName);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
+
     [DllImport("user32.dll")]
-    private static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
 
     [DllImport("user32.dll")]
     private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
@@ -53,7 +69,6 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _repositoryRoot = FindRepositoryRoot();
-        _startEllieOnLoad = startEllieOnLoad;
         PanelPositionSelector.SelectedItem = PanelPositionSelector.Items
             .Cast<ComboBoxItem>()
             .First(item => string.Equals(
@@ -61,17 +76,14 @@ public partial class MainWindow : Window
                 PopupPlacementSettings.ReadPanelSide(IOPath.Combine(_repositoryRoot, "config.json")).ToString(),
                 StringComparison.OrdinalIgnoreCase));
         PanelPositionSelector.SelectionChanged += PanelPositionSelector_SelectionChanged;
-        _bootTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _bootTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _bootTimer.Tick += BootTimer_Tick;
-        _backendTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _backendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _backendTimer.Tick += BackendTimer_Tick;
         Loaded += (_, _) =>
         {
             _backendTimer.Start();
-            if (_startEllieOnLoad || BackendMutexExists())
-                StartBoot();
-            else
-                SetOfflineState();
+            StartBoot(startEllieOnLoad);
         };
         Closed += (_, _) =>
         {
@@ -121,42 +133,51 @@ public partial class MainWindow : Window
 
     private void Boot_Click(object sender, RoutedEventArgs e) => StartBoot();
 
-    private void StartBoot()
+    private void StartBoot(bool explicitStartup = false)
     {
         if (_bootTimer.IsEnabled || _stopping)
             return;
 
+        _watchdogEnabled = true;
+        _restartAttempts = 0;
+        _healthFailures = 0;
+        _nextRestartAt = default;
+        _pendingRestartReason = "";
+        LogBackendHealth(explicitStartup
+            ? "Explicit startup health check requested."
+            : "Startup health check requested.");
+        BeginBackendStartup();
+    }
+
+    private void BeginBackendStartup()
+    {
+        if (_stopping || !_watchdogEnabled)
+            return;
+
         _ready = false;
         _paused = false;
+        _healthySince = default;
+        _healthFailures = 0;
         BootButton.IsEnabled = false;
         BootButton.Foreground = new SolidColorBrush(MediaColor.FromRgb(156, 170, 163));
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = true;
         BootPanel.Visibility = Visibility.Visible;
         _bootClock.Restart();
-        ApplyState("Booting");
-        SetStatus("Booting", MediaColor.FromRgb(244, 189, 88));
+        ApplyState("Restarting");
+        SetStatus("Backend restarting", StateBrushColor("Restarting"));
 
         try
         {
             if (!BackendMutexExists())
             {
-                var pythonw = IOPath.Combine(_repositoryRoot, ".venv", "Scripts", "pythonw.exe");
-                if (!File.Exists(pythonw))
-                    throw new FileNotFoundException("Ellie's virtual-environment launcher was not found.", pythonw);
-                _backendProcess = Process.Start(new ProcessStartInfo
-                {
-                    FileName = pythonw,
-                    Arguments = "\"ellie.py\"",
-                    WorkingDirectory = _repositoryRoot,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }) ?? throw new InvalidOperationException("Windows did not start ellie.py.");
+                StartBackendProcess();
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            ShowStartupError(ex.Message);
+            LogBackendHealth($"Backend launch failed: {ex.Message}");
+            ScheduleAutomaticRestart($"Backend launch failed: {ex.Message}");
             return;
         }
 
@@ -166,16 +187,49 @@ public partial class MainWindow : Window
 
     private void BootTimer_Tick(object? sender, EventArgs e)
     {
-        if (TryGetBackendState(out var paused))
+        var responding = TryGetBackendState(
+            out var processId, out var paused, out var ready, out var startupComplete,
+            out var startupFailed,
+            out var trayFound, out var failureReason);
+        if (responding)
         {
-            SetReadyState(paused);
-            return;
+            _backendPid = processId;
+            _healthFailures = 0;
+            if (ready)
+            {
+                SetReadyState(paused);
+                return;
+            }
+            if (startupComplete
+                && (startupFailed || _bootClock.Elapsed.TotalSeconds >= 15))
+            {
+                _bootTimer.Stop();
+                ScheduleAutomaticRestart(
+                    startupFailed
+                        ? "Audio listener reported a startup failure."
+                        : "Audio listener did not produce a healthy audio heartbeat after initialization.");
+                return;
+            }
+        }
+        else
+        {
+            _healthFailures++;
+            var processExited = TrackedBackendHasExited();
+            var mutexMissingAfterLaunch = !BackendMutexExists() && _bootClock.Elapsed.TotalSeconds >= 5;
+            if (processExited || mutexMissingAfterLaunch || (trayFound && _healthFailures >= 2))
+            {
+                _bootTimer.Stop();
+                ScheduleAutomaticRestart(
+                    processExited ? "Backend process exited during startup." : failureReason);
+                return;
+            }
         }
 
         if (_bootClock.Elapsed.TotalSeconds >= BackendStartupTimeoutSeconds)
         {
             _bootTimer.Stop();
-            ShowStartupError("Ellie did not finish starting. Check logs\\ellie.log.");
+            ScheduleAutomaticRestart(
+                "Backend did not report a healthy microphone and wake/PTT loop before startup timed out.");
             return;
         }
         UpdateBootProgress();
@@ -196,32 +250,370 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (TryGetBackendState(out var paused))
+        if (!_watchdogEnabled || _bootTimer.IsEnabled)
+            return;
+
+        if (_nextRestartAt != default)
         {
+            if (DateTime.Now >= _nextRestartAt)
+                PerformScheduledRestart();
+            else
+            {
+                var countdown =
+                    $"Backend restarting in {Math.Max(1, (int)Math.Ceiling((_nextRestartAt - DateTime.Now).TotalSeconds))} seconds.";
+                if (_visualState == "Restarting")
+                    CenterDetail.Text = countdown;
+                else
+                    SetRestartingState(countdown);
+            }
+            return;
+        }
+
+        var responding = TryGetBackendState(
+            out var processId, out var paused, out var ready, out var startupComplete,
+            out var startupFailed,
+            out _, out var failureReason);
+        if (responding && ready)
+        {
+            _backendPid = processId;
+            _healthFailures = 0;
             SetReadyState(paused);
             return;
         }
 
+        _healthFailures++;
+        if (_healthFailures == 1)
+        {
+            SetRestartingState("Backend health check failed. Confirming the voice loop status.");
+        }
+        if (_healthFailures >= 2)
+        {
+            var reason = responding
+                ? startupComplete
+                    ? startupFailed
+                        ? "Backend audio listener exited unexpectedly."
+                        : "Backend audio listener is no longer healthy."
+                    : "Backend stopped reporting startup readiness."
+                : failureReason;
+            ScheduleAutomaticRestart(reason);
+        }
+    }
+
+    private void StartBackendProcess()
+    {
+        var pythonw = IOPath.Combine(_repositoryRoot, ".venv", "Scripts", "pythonw.exe");
+        if (!File.Exists(pythonw))
+            throw new FileNotFoundException("Ellie's virtual-environment launcher was not found.", pythonw);
+        if (_backendProcess is not null)
+        {
+            if (!_backendProcess.HasExited)
+            {
+                if (!IsBackendProcess(_backendProcess))
+                    throw new InvalidOperationException("Refusing to replace an unverified backend process.");
+                _backendProcess.Kill(entireProcessTree: true);
+                if (!_backendProcess.WaitForExit(5000))
+                    throw new InvalidOperationException("The previous backend process tree did not exit.");
+            }
+            _backendProcess.Dispose();
+            _backendProcess = null;
+        }
+        _backendProcess = Process.Start(new ProcessStartInfo
+        {
+            FileName = pythonw,
+            Arguments = "\"ellie.py\"",
+            WorkingDirectory = _repositoryRoot,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }) ?? throw new InvalidOperationException("Windows did not start ellie.py.");
+        _backendPid = _backendProcess.Id;
+    }
+
+    private void ScheduleAutomaticRestart(string reason)
+    {
+        if (!_watchdogEnabled || _stopping)
+            return;
+
+        LogBackendHealth($"Health failure: {reason}");
+        if (_restartAttempts >= MaxAutomaticRestarts)
+        {
+            if (!TryStopBackendTree(out var limitStopReason))
+                LogBackendHealth($"Backend remained running after restart limit: {limitStopReason}");
+            SetBackendDownState(
+                "Automatic restart limit reached. Click START ELLIE to try again.");
+            return;
+        }
+
+        _restartAttempts++;
+        _pendingRestartReason = reason;
+        var delaySeconds = _restartAttempts == 1
+            ? 0
+            : Math.Min(60, 5 * Math.Pow(2, _restartAttempts - 2));
+        LogBackendHealth(
+            $"Scheduling automatic restart {_restartAttempts}/{MaxAutomaticRestarts} in {delaySeconds:0} seconds.");
+
+        if (!TryStopBackendTree(out var stopReason))
+        {
+            LogBackendHealth($"Could not safely stop backend process tree: {stopReason}");
+            delaySeconds = Math.Max(delaySeconds, 5);
+        }
+
+        if (delaySeconds <= 0)
+        {
+            PerformScheduledRestart();
+            return;
+        }
+
+        _nextRestartAt = DateTime.Now.AddSeconds(delaySeconds);
+        SetRestartingState($"Backend restarting in {delaySeconds:0} seconds.");
+    }
+
+    private void PerformScheduledRestart()
+    {
+        if (!_watchdogEnabled || _stopping)
+            return;
+
+        _nextRestartAt = default;
+        if (!TryStopBackendTree(out var stopReason))
+        {
+            LogBackendHealth($"Restart deferred; backend process tree was not stopped: {stopReason}");
+            _nextRestartAt = DateTime.Now.AddSeconds(5);
+            SetRestartingState("Backend is unresponsive; retrying safe shutdown before restart.");
+            return;
+        }
+
+        LogBackendHealth($"Restarting backend: {_pendingRestartReason}");
+        _pendingRestartReason = "";
+        BeginBackendStartup();
+    }
+
+    private bool TryStopBackendTree(out string reason)
+    {
+        reason = "";
         if (!BackendMutexExists())
         {
-            if (_ready)
-                SetOfflineState();
+            if (_backendProcess is not null)
+            {
+                try
+                {
+                    if (!_backendProcess.HasExited)
+                    {
+                        if (!IsBackendProcess(_backendProcess))
+                        {
+                            reason = "The tracked process is not the configured Ellie backend.";
+                            return false;
+                        }
+                        _backendProcess.Kill(entireProcessTree: true);
+                        if (!_backendProcess.WaitForExit(5000))
+                        {
+                            reason = "The tracked backend launcher did not exit.";
+                            return false;
+                        }
+                    }
+                }
+                catch (InvalidOperationException ex)
+                {
+                    reason = ex.Message;
+                    return false;
+                }
+                catch (System.ComponentModel.Win32Exception ex)
+                {
+                    reason = ex.Message;
+                    return false;
+                }
+            }
+            DisposeExitedBackendProcess();
+            return true;
         }
-        else
+
+        var processId = ResolveBackendProcessId();
+        if (processId <= 0)
         {
-            StartBoot();
+            reason = "The backend owner could not be identified from its tray window or PID marker.";
+            return false;
         }
+
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            if (process.HasExited)
+            {
+                if (!BackendMutexExists())
+                    return true;
+                reason = "The identified backend PID exited but the single-instance mutex remains held.";
+                return false;
+            }
+            if (!IsBackendProcess(process))
+            {
+                reason = "The identified process is not the configured Ellie virtual-environment pythonw.exe.";
+                return false;
+            }
+
+            process.Kill(entireProcessTree: true);
+            if (!process.WaitForExit(5000))
+            {
+                reason = $"Backend process {processId} did not exit after the tree kill.";
+                return false;
+            }
+
+            var waitClock = Stopwatch.StartNew();
+            while (BackendMutexExists() && waitClock.Elapsed < TimeSpan.FromSeconds(5))
+                Thread.Sleep(100);
+            if (BackendMutexExists())
+            {
+                reason = "The backend single-instance mutex remained held after stopping its process tree.";
+                return false;
+            }
+
+            if (_backendProcess?.Id == processId)
+            {
+                _backendProcess.Dispose();
+                _backendProcess = null;
+            }
+            _backendPid = 0;
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            if (!BackendMutexExists())
+                return true;
+            reason = "The identified backend PID exited but the single-instance mutex remains held.";
+            return false;
+        }
+        catch (InvalidOperationException ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+    }
+
+    private int ResolveBackendProcessId()
+    {
+        if (_backendProcess is not null)
+        {
+            try
+            {
+                if (!_backendProcess.HasExited && IsBackendProcess(_backendProcess))
+                    return _backendProcess.Id;
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        var trayWindow = FindTrayWindow();
+        if (trayWindow != IntPtr.Zero
+            && GetWindowThreadProcessId(trayWindow, out var trayProcessId) != 0
+            && trayProcessId > 0)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(trayProcessId);
+                if (!process.HasExited && IsBackendProcess(process))
+                    return trayProcessId;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+            }
+        }
+
+        var markerPath = IOPath.Combine(_repositoryRoot, "logs", "ellie.pid");
+        try
+        {
+            var parts = File.ReadAllText(markerPath).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 2
+                || !int.TryParse(parts[0], out var markerPid)
+                || !double.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var markerStartTime))
+                return 0;
+
+            using var process = Process.GetProcessById(markerPid);
+            var actualStartTime = process.StartTime.ToUniversalTime()
+                .Subtract(DateTime.UnixEpoch).TotalSeconds;
+            return Math.Abs(actualStartTime - markerStartTime) <= 5.0
+                && IsBackendProcess(process)
+                    ? markerPid
+                    : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return 0;
+        }
+    }
+
+    private bool IsBackendProcess(Process process)
+    {
+        try
+        {
+            var actualPath = process.MainModule?.FileName;
+            var expectedPath = IOPath.Combine(_repositoryRoot, ".venv", "Scripts", "pythonw.exe");
+            if (!string.IsNullOrEmpty(actualPath)
+                && string.Equals(actualPath, expectedPath, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (string.Equals(IOPath.GetFileName(actualPath), "pythonw.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var trayWindow = FindTrayWindow();
+                if (trayWindow != IntPtr.Zero
+                    && GetWindowThreadProcessId(trayWindow, out var trayProcessId) != 0
+                    && trayProcessId == process.Id)
+                    return true;
+            }
+
+            var markerPath = IOPath.Combine(_repositoryRoot, "logs", "ellie.pid");
+            var parts = File.ReadAllText(markerPath).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 2
+                || !int.TryParse(parts[0], out var markerPid)
+                || markerPid != process.Id
+                || !double.TryParse(parts[1], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var markerStartTime))
+                return false;
+            var actualStartTime = process.StartTime.ToUniversalTime()
+                .Subtract(DateTime.UnixEpoch).TotalSeconds;
+            return Math.Abs(actualStartTime - markerStartTime) <= 5.0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    private bool TrackedBackendHasExited()
+    {
+        try
+        {
+            return _backendProcess?.HasExited == true;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
+    private void DisposeExitedBackendProcess()
+    {
+        if (!TrackedBackendHasExited())
+            return;
+        _backendProcess?.Dispose();
+        _backendProcess = null;
+        _backendPid = 0;
     }
 
     private void UpdateBootProgress()
     {
         var elapsed = _bootClock.Elapsed.TotalSeconds;
         var step = Math.Min(BootSteps.Length - 1, (int)(elapsed / 3.0));
-        BootCountdown.Text = $"Starting Ellie · {BootSteps[step]}...";
+        BootCountdown.Text = $"Backend restarting · {BootSteps[step]}...";
         BootProgress.Value = Math.Min(92, elapsed / BackendStartupTimeoutSeconds * 100);
         CenterHeadline.Text = $"ELLIE IS {BootSteps[step].ToUpperInvariant()}";
         CenterDetail.Text = "Waiting for the real voice, wake-word, and tray services.";
-        SetStatus("Booting", MediaColor.FromRgb(244, 189, 88));
+        SetStatus("Backend restarting", StateBrushColor("Restarting"));
     }
 
     private bool BackendMutexExists()
@@ -240,15 +632,67 @@ public partial class MainWindow : Window
     private static IntPtr FindTrayWindow() =>
         FindWindowW("EllieTrayWindowClass", "Ellie Tray");
 
-    private static bool TryGetBackendState(out bool paused)
+    private static bool TryGetBackendState(
+        out int processId,
+        out bool paused,
+        out bool ready,
+        out bool startupComplete,
+        out bool startupFailed,
+        out bool trayFound,
+        out string failureReason)
     {
         var trayWindow = FindTrayWindow();
+        trayFound = trayWindow != IntPtr.Zero;
+        processId = 0;
+        paused = false;
+        ready = false;
+        startupComplete = false;
+        startupFailed = false;
+        failureReason = "Backend tray IPC window was not found.";
         if (trayWindow == IntPtr.Zero)
+            return false;
+
+        if (GetWindowThreadProcessId(trayWindow, out processId) == 0 || processId <= 0)
         {
-            paused = false;
+            failureReason = "Could not resolve the backend process that owns the tray IPC window.";
             return false;
         }
-        paused = SendMessageW(trayWindow, WmGuiStatus, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero;
+
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            if (process.HasExited)
+            {
+                failureReason = "The process that owns the backend tray IPC window has exited.";
+                return false;
+            }
+        }
+        catch (ArgumentException)
+        {
+            failureReason = "The backend process no longer exists.";
+            return false;
+        }
+
+        if (SendMessageTimeoutW(
+                trayWindow, WmGuiStatus, IntPtr.Zero, IntPtr.Zero,
+                0x0002, 800, out var result) == IntPtr.Zero)
+        {
+            failureReason = "Backend tray IPC did not respond before the timeout.";
+            return false;
+        }
+
+        var flags = result.ToInt64();
+        paused = (flags & BackendPausedFlag) != 0;
+        ready = (flags & BackendReadyFlag) != 0;
+        startupComplete = (flags & BackendStartupCompleteFlag) != 0;
+        startupFailed = (flags & BackendStartupFailedFlag) != 0;
+        failureReason = ready
+            ? ""
+            : startupComplete
+                ? startupFailed
+                    ? "Backend audio listener startup failed."
+                    : "Backend audio listener is not healthy."
+                : "Backend startup has not completed.";
         return true;
     }
 
@@ -259,8 +703,12 @@ public partial class MainWindow : Window
         BootProgress.Value = 100;
         _stopping = false;
         var changed = !_ready || _paused != paused;
+        if (!_ready)
+            _healthySince = DateTime.Now;
         _ready = true;
         _paused = paused;
+        if (_healthySince != default && DateTime.Now - _healthySince >= TimeSpan.FromSeconds(60))
+            _restartAttempts = 0;
         BootButton.IsEnabled = false;
         BootButton.Foreground = new SolidColorBrush(MediaColor.FromRgb(156, 170, 163));
         PauseButton.IsEnabled = true;
@@ -279,6 +727,7 @@ public partial class MainWindow : Window
     private void SetOfflineState()
     {
         _bootTimer.Stop();
+        _watchdogEnabled = false;
         _ready = false;
         _paused = false;
         _stopping = false;
@@ -292,6 +741,52 @@ public partial class MainWindow : Window
         SetStatus("Offline", StateBrushColor("Offline"));
         CenterHeadline.Text = "ELLIE IS OFFLINE";
         CenterDetail.Text = "Start Ellie to enable wake word and F9 push-to-talk.";
+    }
+
+    private void SetRestartingState(string detail)
+    {
+        _ready = false;
+        _paused = false;
+        BootPanel.Visibility = Visibility.Collapsed;
+        BootButton.IsEnabled = false;
+        PauseButton.IsEnabled = false;
+        StopButton.IsEnabled = false;
+        ApplyState("Restarting");
+        SetStatus("Backend restarting", StateBrushColor("Restarting"));
+        CenterHeadline.Text = "BACKEND RESTARTING";
+        CenterDetail.Text = detail;
+    }
+
+    private void SetBackendDownState(string detail)
+    {
+        _watchdogEnabled = false;
+        _ready = false;
+        _paused = false;
+        BootPanel.Visibility = Visibility.Collapsed;
+        BootButton.IsEnabled = true;
+        BootButton.Foreground = new SolidColorBrush(MediaColor.FromRgb(7, 18, 12));
+        PauseButton.IsEnabled = false;
+        StopButton.IsEnabled = false;
+        ApplyState("Restarting");
+        SetStatus("Backend down", StateBrushColor("Restarting"));
+        CenterHeadline.Text = "BACKEND IS DOWN";
+        CenterDetail.Text = detail;
+    }
+
+    private void LogBackendHealth(string message)
+    {
+        try
+        {
+            var logPath = IOPath.Combine(_repositoryRoot, "logs", "gui-watchdog.log");
+            Directory.CreateDirectory(IOPath.GetDirectoryName(logPath)!);
+            File.AppendAllText(
+                logPath,
+                $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} {message}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not write backend watchdog log: {ex.Message}");
+        }
     }
 
     private void ShowStartupError(string message)
@@ -324,6 +819,8 @@ public partial class MainWindow : Window
             return;
 
         _ready = false;
+        _watchdogEnabled = false;
+        _nextRestartAt = default;
         _stopping = true;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
@@ -433,7 +930,7 @@ public partial class MainWindow : Window
         GlowInner.Stroke = new SolidColorBrush(MediaColor.FromArgb(90, color.R, color.G, color.B));
         GlowOuterEffect.Color = color;
         GlowOuterEffect.Opacity = state == "Idle" ? 0.13 : 0.24;
-        CoreCircle.Fill = new SolidColorBrush(state == "Offline"
+        CoreCircle.Fill = new SolidColorBrush(state is "Offline" or "Restarting"
             ? MediaColor.FromRgb(32, 40, 43)
             : MediaColor.FromRgb(16, 38, 27));
         OrbHighlight.Color = MediaColor.FromArgb(state == "Offline" ? (byte)48 : (byte)210, color.R, color.G, color.B);
@@ -457,6 +954,28 @@ public partial class MainWindow : Window
             CoreCircle.Fill = new SolidColorBrush(MediaColor.FromRgb(34, 33, 25));
             CoreGlow.Opacity = 0.08;
             GlowOuterEffect.Opacity = 0.08;
+            return;
+        }
+
+        if (state == "Restarting")
+        {
+            IdleRing.Visibility = Visibility.Visible;
+            IdleRing.Stroke = new SolidColorBrush(MediaColor.FromArgb(150, color.R, color.G, color.B));
+            IdleRing.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.25, 0.9, TimeSpan.FromSeconds(0.7))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever
+                });
+            var pulse = new DoubleAnimation(0.96, 1.04, TimeSpan.FromSeconds(0.7))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever
+            };
+            CoreScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
+            CoreScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+            CoreCircle.Fill = new SolidColorBrush(MediaColor.FromRgb(42, 38, 42));
+            OrbGlow.Opacity = 0.28;
             return;
         }
 
@@ -509,6 +1028,7 @@ public partial class MainWindow : Window
     private static MediaColor StateBrushColor(string state) => state switch
     {
         "Offline" => MediaColor.FromRgb(104, 115, 111),
+        "Restarting" => MediaColor.FromRgb(236, 92, 102),
         "Paused" => MediaColor.FromRgb(180, 145, 75),
         "Thinking" => MediaColor.FromRgb(244, 189, 88),
         "Speaking" => MediaColor.FromRgb(88, 184, 255),

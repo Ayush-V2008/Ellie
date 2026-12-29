@@ -12,6 +12,7 @@ threads. Use the tray icon menu to Pause/Start listening, Open logs, or Quit.
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
 import logging
 from logging.handlers import RotatingFileHandler
@@ -20,6 +21,7 @@ from pathlib import Path
 import signal
 import sys
 import threading
+import time
 
 import popup_debug
 
@@ -61,6 +63,27 @@ def _release_single_instance() -> None:
         except Exception:
             pass
         _mutex_handle = None
+
+
+def _write_backend_pid_file(path: Path) -> None:
+    pid = os.getpid()
+    marker = f"{pid} {time.time():.6f}\n"
+    temporary_path = path.with_name(f"{path.name}.{pid}.tmp")
+    try:
+        temporary_path.write_text(marker, encoding="ascii")
+        os.replace(temporary_path, path)
+    except OSError:
+        logging.getLogger("ellie").exception("Could not write backend PID marker")
+        return
+
+    def remove_marker() -> None:
+        try:
+            if path.read_text(encoding="ascii") == marker:
+                path.unlink()
+        except (OSError, UnicodeError):
+            pass
+
+    atexit.register(remove_marker)
 
 
 def _configure_console(log_path: Path) -> None:
@@ -182,6 +205,7 @@ def main() -> int:
         popup_debug.event("DUPLICATE_EXIT", pid=os.getpid())
         return 0
 
+    _write_backend_pid_file(base_dir / "logs" / "ellie.pid")
     _enable_dpi_awareness()
 
     try:
@@ -232,6 +256,16 @@ def main() -> int:
         if hud is not None:
             hud.reload_popup_anchor()
 
+    def on_health_query() -> int:
+        listener = assistant.listener if assistant is not None else None
+        if listener is None:
+            return 0
+        return (
+            (2 if listener.is_healthy else 0)
+            | (4 if listener.startup_complete else 0)
+            | (8 if listener.startup_failed else 0)
+        )
+
     def should_close() -> bool:
         return quit_event.is_set()
 
@@ -277,6 +311,7 @@ def main() -> int:
         on_quit=request_quit,
         on_focus_hud=on_focus_hud,
         on_reload_popup_position=on_reload_popup_position,
+        on_health_query=on_health_query,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",

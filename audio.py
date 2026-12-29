@@ -120,6 +120,12 @@ class AudioListener:
         self._queue: "queue.Queue[np.ndarray]" = queue.Queue()
         self._thread: threading.Thread | None = None
         self._stream = None
+        self._health_lock = threading.Lock()
+        self._ready = False
+        self._startup_complete = False
+        self._startup_failed = False
+        self._last_loop_heartbeat = 0.0
+        self._last_audio_callback = 0.0
         self._hotkey_vk: int | None = None
         self._hotkey_was_down = False
         self._ww: WakeWordDetector | None = None
@@ -169,6 +175,8 @@ class AudioListener:
 
     def stop(self, timeout: float = 2.0) -> None:
         self._stop_event.set()
+        with self._health_lock:
+            self._ready = False
         self._ptt_event.set()
         thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
@@ -177,6 +185,27 @@ class AudioListener:
     @property
     def is_alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def is_healthy(self) -> bool:
+        now = time.monotonic()
+        with self._health_lock:
+            return (
+                self._ready
+                and now - self._last_loop_heartbeat <= 5.0
+                and now - self._last_audio_callback <= 5.0
+                and self.is_alive
+            )
+
+    @property
+    def startup_complete(self) -> bool:
+        with self._health_lock:
+            return self._startup_complete
+
+    @property
+    def startup_failed(self) -> bool:
+        with self._health_lock:
+            return self._startup_failed
 
     @property
     def is_paused(self) -> bool:
@@ -257,6 +286,8 @@ class AudioListener:
     def _audio_callback(self, indata, frames, time_info, status) -> None:
         if self._stop_event.is_set():
             return
+        with self._health_lock:
+            self._last_audio_callback = time.monotonic()
         if status:
             now = time.monotonic()
             if now - self._last_callback_warning > 5.0:
@@ -268,12 +299,19 @@ class AudioListener:
             pass
 
     def _notify_error(self, message: str) -> None:
+        with self._health_lock:
+            self._startup_complete = True
+            if not self._ready:
+                self._startup_failed = True
         try:
             self._on_error(message)
         except Exception:
             log.exception("on_error callback failed")
 
     def _notify_ready(self, info: dict) -> None:
+        with self._health_lock:
+            self._startup_complete = True
+            self._ready = True
         if self._on_ready is None:
             return
         try:
@@ -380,6 +418,11 @@ class AudioListener:
             log.exception("Audio listener crashed")
             self._notify_error(f"The audio listener stopped unexpectedly: {exc}")
         finally:
+            with self._health_lock:
+                if not self._stop_event.is_set():
+                    self._startup_failed = True
+                self._ready = False
+                self._startup_complete = True
             self._hotkey_vk = None
             if stream is not None:
                 try:
@@ -435,6 +478,8 @@ class AudioListener:
     # ------------------------------------------------------------------ loop
     def _loop(self) -> None:
         while not self._stop_event.is_set():
+            with self._health_lock:
+                self._last_loop_heartbeat = time.monotonic()
             if self._pause_event.is_set():
                 if self._verify_mode or self._verify_waiting:
                     with self._verify_lock:

@@ -225,6 +225,7 @@ class TrayController:
         on_quit: Callable[[], None],
         on_focus_hud: Callable[[], None] | None = None,
         on_reload_popup_position: Callable[[], None] | None = None,
+        on_health_query: Callable[[], int] | None = None,
         initial_mode: str = "auto",
         on_mode_change: Callable[[str], None] | None = None,
         paused_toggle_label: str = "Start listening",
@@ -239,6 +240,7 @@ class TrayController:
         self._on_quit = on_quit
         self._on_focus_hud = on_focus_hud
         self._on_reload_popup_position = on_reload_popup_position
+        self._on_health_query = on_health_query or (lambda: 0)
         self._on_mode_change = on_mode_change
         self._paused_toggle_label = paused_toggle_label
         mode = str(initial_mode or "auto").strip().lower()
@@ -397,7 +399,13 @@ class TrayController:
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == WM_GUI_STATUS:
             with self._lock:
-                return int(self._paused)
+                paused = self._paused
+            try:
+                health_flags = int(self._on_health_query()) & 0x6
+            except Exception:
+                log.exception("Backend health query failed")
+                health_flags = 0
+            return health_flags | int(paused)
 
         if msg == WM_TRAYICON:
             event = lparam & 0xFFFF
