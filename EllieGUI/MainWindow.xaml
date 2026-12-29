@@ -2,15 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:EllieGUI"
-        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="Ellie" Width="940" Height="700" MinWidth="820" MinHeight="620"
-        WindowStyle="None" ResizeMode="CanResize"
-        WindowStartupLocation="CenterScreen" Background="#0B1115"
+        Title="Ellie" Width="940" Height="800" MinWidth="820" MinHeight="740"
+        WindowStyle="SingleBorderWindow" ResizeMode="CanResize"
+        WindowStartupLocation="Manual" Background="#0B1115"
         Foreground="#E8F0ED" FontFamily="Segoe UI">
-  <shell:WindowChrome.WindowChrome>
-    <shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="6"
-                        GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
-  </shell:WindowChrome.WindowChrome>
   <Window.Resources>
     <SolidColorBrush x:Key="SurfaceBrush" Color="#111A1F"/>
     <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#1A292E"/>
@@ -204,9 +199,6 @@
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
       <StackPanel Orientation="Vertical" VerticalAlignment="Center">
         <TextBlock Text="ELLIE" FontSize="20" FontWeight="Bold" Foreground="#E8F0ED"/>
@@ -232,15 +224,6 @@
               Padding="13,10" Margin="0,0,8,0" Click="Placement_Click"/>
       <Button Grid.Column="4" Content="HELP" Style="{StaticResource ButtonBase}"
               Padding="18,10" Click="Help_Click"/>
-      <Button Grid.Column="5" Content="—" Style="{StaticResource ButtonBase}"
-              Padding="12,8" Margin="8,0,0,0" ToolTip="Minimize"
-              Click="Minimize_Click"/>
-      <Button x:Name="MaximizeButton" Grid.Column="6" Content="□"
-              Style="{StaticResource ButtonBase}" Padding="12,8" Margin="5,0,0,0"
-              ToolTip="Maximize / restore" Click="Maximize_Click"/>
-      <Button Grid.Column="7" Content="×" Style="{StaticResource ButtonBase}"
-              Padding="12,8" Margin="5,0,0,0" ToolTip="Close"
-              Click="Close_Click"/>
     </Grid>
 
     <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent"
@@ -381,23 +364,17 @@
               Margin="0,10,0,0" IsEnabled="False"
               ToolTip="Opt in to occasional, local-gated Gemini screen observations."
               Click="ScreenAwareness_Click"/>
-      <Grid Width="660" HorizontalAlignment="Center" Margin="0,10,0,0">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="PC CONTROL" FontSize="10" FontWeight="Bold"
-                     Foreground="#E8F0ED"/>
-          <TextBlock x:Name="PcControlStatus" Text="Off · UI and voice actions disabled"
-                     FontSize="9" Foreground="#91A39C" Margin="0,3,0,0"/>
-        </StackPanel>
-        <ToggleButton x:Name="PcControlToggle" Grid.Column="1" Width="190"
+      <StackPanel Width="230" HorizontalAlignment="Center" Margin="0,10,0,0">
+        <ToggleButton x:Name="PcControlToggle" Width="230"
                       Content="PC CONTROL · OFF"
                       Style="{StaticResource PcControlToggleStyle}"
                       Click="PcControlToggle_Click"
                       ToolTip="Enables or disables PC Control state only; it does not execute actions."/>
-      </Grid>
+        <TextBlock x:Name="PcControlStatus"
+                   Text="Off · UI and voice actions disabled"
+                   FontSize="9" Foreground="#91A39C"
+                   TextAlignment="Center" TextWrapping="Wrap" Margin="4,4,4,0"/>
+      </StackPanel>
       <TextBlock Text="F9 PUSH-TO-TALK · SAY 'HEY ELLIE' · CTRL+ALT+E PAUSE/RESUME" FontSize="8"
                  Foreground="#52625C" HorizontalAlignment="Center" Margin="0,12,0,0"/>
     </StackPanel>

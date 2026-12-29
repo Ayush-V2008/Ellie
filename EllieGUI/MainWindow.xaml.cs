@@ -42,11 +42,13 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
     private readonly DispatcherTimer _controlStateTimer;
+    private readonly DispatcherTimer _windowSettingsTimer;
     private readonly Stopwatch _bootClock = new();
     private readonly Stopwatch _restartHandoffClock = new();
     private readonly List<Line> _waveLines = [];
     private readonly string _repositoryRoot;
     private readonly ControlStateStore _controlStateStore;
+    private readonly WindowSettingsStore _windowSettingsStore;
     private Process? _backendProcess;
     private ControlState _controlState = ControlStateStore.Disabled;
     private int _backendPid;
@@ -84,6 +86,9 @@ public partial class MainWindow : Window
         HistoryView.HistoryFilePath = IOPath.Combine(_repositoryRoot, "data", "chat_history.jsonl");
         _controlStateStore = new ControlStateStore(
             IOPath.Combine(_repositoryRoot, "data", "control_state.json"));
+        _windowSettingsStore = new WindowSettingsStore(
+            IOPath.Combine(_repositoryRoot, "data", "gui_window_settings.json"));
+        RestoreWindowBounds();
         PanelPositionSelector.SelectedItem = PanelPositionSelector.Items
             .Cast<ComboBoxItem>()
             .First(item => string.Equals(
@@ -97,6 +102,10 @@ public partial class MainWindow : Window
         _backendTimer.Tick += BackendTimer_Tick;
         _controlStateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _controlStateTimer.Tick += ControlStateTimer_Tick;
+        _windowSettingsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        _windowSettingsTimer.Tick += WindowSettingsTimer_Tick;
+        LocationChanged += (_, _) => QueueWindowSettingsSave();
+        SizeChanged += (_, _) => QueueWindowSettingsSave();
         Loaded += (_, _) =>
         {
             RefreshControlState();
@@ -109,6 +118,8 @@ public partial class MainWindow : Window
             _bootTimer.Stop();
             _backendTimer.Stop();
             _controlStateTimer.Stop();
+            _windowSettingsTimer.Stop();
+            SaveWindowBounds();
             _backendProcess?.Dispose();
         };
         CreateWaveLines();
@@ -128,6 +139,62 @@ public partial class MainWindow : Window
             directory = directory.Parent;
         }
         throw new DirectoryNotFoundException("Could not locate ellie.py above the GUI executable.");
+    }
+
+    private void RestoreWindowBounds()
+    {
+        var workArea = SystemParameters.WorkArea;
+        SavedWindowBounds? saved;
+        try
+        {
+            saved = _windowSettingsStore.Read();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Could not read GUI window settings: {ex.Message}");
+            saved = null;
+        }
+
+        if (saved is null)
+        {
+            Left = workArea.Left + (workArea.Width - Width) / 2;
+            Top = workArea.Top + (workArea.Height - Height) / 2;
+            return;
+        }
+
+        Width = Math.Clamp(saved.Width, MinWidth, Math.Max(MinWidth, workArea.Width));
+        Height = Math.Clamp(saved.Height, MinHeight, Math.Max(MinHeight, workArea.Height));
+        Left = Math.Clamp(saved.Left, workArea.Left - Width + 160, workArea.Right - 160);
+        Top = Math.Clamp(saved.Top, workArea.Top, workArea.Bottom - 80);
+    }
+
+    private void QueueWindowSettingsSave()
+    {
+        if (IsLoaded && WindowState == WindowState.Normal)
+            _windowSettingsTimer.Start();
+    }
+
+    private void WindowSettingsTimer_Tick(object? sender, EventArgs e)
+    {
+        _windowSettingsTimer.Stop();
+        SaveWindowBounds();
+    }
+
+    private void SaveWindowBounds()
+    {
+        if (WindowState != WindowState.Normal
+            || !double.IsFinite(Left) || !double.IsFinite(Top)
+            || !double.IsFinite(Width) || !double.IsFinite(Height))
+            return;
+
+        try
+        {
+            _windowSettingsStore.Write(new SavedWindowBounds(Left, Top, Width, Height));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Could not save GUI window settings: {ex.Message}");
+        }
     }
 
     private void CreateWaveLines()
@@ -1018,16 +1085,6 @@ public partial class MainWindow : Window
         if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed)
             DragMove();
     }
-
-    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
-
-    private void Maximize_Click(object sender, RoutedEventArgs e)
-    {
-        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        MaximizeButton.Content = WindowState == WindowState.Maximized ? "❐" : "□";
-    }
-
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
     private void Help_Click(object sender, RoutedEventArgs e)
     {

@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="..\EllieGUI\ChatHistory.cs" Link="ChatHistory.cs"/>
     <Compile Include="..\EllieGUI\ControlState.cs" Link="ControlState.cs"/>
+    <Compile Include="..\EllieGUI\WindowSettingsStore.cs" Link="WindowSettingsStore.cs"/>
   </ItemGroup>
 </Project>

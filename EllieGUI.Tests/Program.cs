@@ -6,7 +6,8 @@ var tests = new (string Name, Action Run)[]
     ("filters by message text, role, and source", FiltersEntries),
     ("reads only complete appended lines", ReadsAppendedLines),
     ("writes UI toggle state and reflects voice changes", ReadsExternalControlChanges),
-    ("shows the orb indicator only while enabled", ShowsIndicatorOnlyWhenEnabled)
+    ("shows the orb indicator only while enabled", ShowsIndicatorOnlyWhenEnabled),
+    ("persists panel position and size", PersistsWindowBounds)
 };
 
 foreach (var (name, run) in tests)
@@ -123,6 +124,23 @@ static string CreateTestDirectory()
     var directory = Path.Combine(Path.GetTempPath(), $"ellie-control-{Guid.NewGuid():N}");
     Directory.CreateDirectory(directory);
     return directory;
+}
+
+static void PersistsWindowBounds()
+{
+    var directory = CreateTestDirectory();
+    try
+    {
+        var store = new WindowSettingsStore(Path.Combine(directory, "gui_window_settings.json"));
+        Assert(store.Read() is null, "missing window settings should return defaults");
+        var expected = new SavedWindowBounds(123, 234, 987, 765);
+        store.Write(expected);
+        Assert(store.Read() == expected, "window position or size did not round-trip");
+    }
+    finally
+    {
+        Directory.Delete(directory, recursive: true);
+    }
 }
 
 static void Assert(bool condition, string message)
