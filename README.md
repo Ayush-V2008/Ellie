@@ -146,6 +146,29 @@ there to customize it. “Look at my screen” and similar requests bypass the
 capture cooldown, but not the master toggle or privacy gates. Vision API errors
 are shown directly and are not routed to another brain.
 
+### Restart Ellie
+
+Say **“restart yourself”** or **“reboot yourself”**, or click **RESTART** in the
+control panel. Ellie speaks a brief confirmation, starts a detached replacement
+with the same Python entrypoint and virtual environment. The old instance then
+releases the microphone, XTTS, and orb, relinquishes the single-instance lock,
+and waits for the replacement's listener to become ready before exiting.
+Restart does not rewrite `config.json`, so persisted screen-awareness and other
+settings remain as they were. A failed handoff is reported rather than
+automatically retried.
+
+### Mood art
+
+After a conversational reply, Ellie shows a small ASCII portrait in the content
+window above her orb. The portrait follows the exchange: supportive when you're
+having a rough time, proud after a win, sleepy when you're tired or it's late,
+and playfully annoyed around procrastination; ordinary chat gets her playful
+default. This is a local text-based cue and does not add another model request.
+Talk naturally to Ellie to update it; click the content window's × to hide it.
+To preview the five portraits live in the orb content window, run
+`.\.venv\Scripts\python.exe ellie.py --test-content-window` after building the
+WPF popup renderer. The demo cycles through moods, then shows the Ellie icon.
+
 ---
 
 ## Chat with Gemini
@@ -168,6 +191,8 @@ are shown directly and are not routed to another brain.
 | `config.json` | Local app settings, including popup placement and the screen-awareness toggle / process blocklist |
 | `assistant.py` | `EllieAssistant` orchestrator: startup, event loop, generation tokens (interrupt handling), local-command-first routing, Gemini errors, TTS |
 | `screen_awareness.py` | Opt-in foreground watcher, safety gates, cooldowns, and ephemeral screenshot scheduling |
+| `restart_handoff.py` | Explicit self-restart phrase matching and detached Windows ready-event handoff |
+| `mood_art.py` | Local mood selection and ASCII portraits for the orb content window |
 | `audio.py` | Microphone listener thread: openWakeWord, F9 polling (Win32 `GetAsyncKeyState`), silence-based recording, generation handoff |
 | `wake_word.py` | `WakeWordDetector` around openWakeWord ONNX: loads `wakewords/hey_ellie_v0.1.onnx` + shared feature models, threshold/streak/debounce logic, silence-safe reset |
 | `speech_to_text.py` | faster-whisper wrapper (lazy load, thread-safe, English fixed) |

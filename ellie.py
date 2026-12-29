@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import ctypes
+from ctypes import wintypes
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -23,43 +24,92 @@ import sys
 import threading
 import time
 
+from mood_art import mood_art_for
 import popup_debug
+from restart_handoff import RestartHandoff, signal_restart_ready, start_replacement
 
 _SINGLE_INSTANCE_MUTEX_NAME = "Local\\EllieAssistantSingleInstance"
 _ERROR_ALREADY_EXISTS = 183
+_RESTART_READY_TIMEOUT_SECONDS = 240.0
 _mutex_handle = None
 _log_stream = None
 
 
-def _acquire_single_instance() -> bool:
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.SetLastError.argtypes = [wintypes.DWORD]
+    kernel32.SetLastError.restype = None
+    kernel32.GetLastError.argtypes = []
+    kernel32.GetLastError.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _read_restart_parent_marker(expected_parent_pid: int) -> bool | None:
+    marker_path = Path(__file__).resolve().parent / "logs" / "ellie.pid"
+    try:
+        marker_pid = int(marker_path.read_text(encoding="ascii").split(maxsplit=1)[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return marker_pid == expected_parent_pid
+
+
+def _acquire_single_instance(
+    *, wait_for_release: bool = False, expected_parent_pid: int | None = None
+) -> bool:
     """Return True if this is the only running Ellie instance on Windows."""
     global _mutex_handle
     if os.name != "nt":
         popup_debug.event("SINGLE_INSTANCE", result=True, reason="non_windows")
         return True
-    try:
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX_NAME)
-        if not handle:
-            popup_debug.event("SINGLE_INSTANCE", result=True, reason="CreateMutexW_failed")
-            return True
-        if kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
-            popup_debug.event("SINGLE_INSTANCE", result=False, reason="already_running", handle=handle)
-            kernel32.CloseHandle(handle)
+    deadline = time.monotonic() + (_RESTART_READY_TIMEOUT_SECONDS if wait_for_release else 0.0)
+    while True:
+        try:
+            kernel32 = _kernel32()
+            kernel32.SetLastError(0)
+            handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX_NAME)
+            if not handle:
+                popup_debug.event(
+                    "SINGLE_INSTANCE", result=not wait_for_release, reason="CreateMutexW_failed"
+                )
+                if not wait_for_release:
+                    return True
+            elif kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+                popup_debug.event("SINGLE_INSTANCE", result=False, reason="already_running", handle=handle)
+                kernel32.CloseHandle(handle)
+                if not wait_for_release:
+                    return False
+                if expected_parent_pid is not None:
+                    marker_matches = _read_restart_parent_marker(expected_parent_pid)
+                    if marker_matches is False:
+                        logging.getLogger("ellie").warning(
+                            "A different instance acquired the Ellie lock during restart handoff."
+                        )
+                        return False
+            else:
+                _mutex_handle = handle
+                popup_debug.event("SINGLE_INSTANCE", result=True, reason="acquired", handle=handle)
+                return True
+        except Exception as exc:
+            popup_debug.event(
+                "SINGLE_INSTANCE", result=not wait_for_release, reason="exception", error=repr(exc)
+            )
+            if not wait_for_release:
+                return True
+        if time.monotonic() >= deadline:
+            logging.getLogger("ellie").error("Timed out waiting for the previous instance to release its lock.")
             return False
-        _mutex_handle = handle
-        popup_debug.event("SINGLE_INSTANCE", result=True, reason="acquired", handle=handle)
-        return True
-    except Exception as exc:
-        popup_debug.event("SINGLE_INSTANCE", result=True, reason="exception", error=repr(exc))
-        return True
+        time.sleep(0.1)
 
 
 def _release_single_instance() -> None:
     global _mutex_handle
     if os.name == "nt" and _mutex_handle:
         try:
-            ctypes.windll.kernel32.CloseHandle(_mutex_handle)
+            _kernel32().CloseHandle(_mutex_handle)
         except Exception:
             pass
         _mutex_handle = None
@@ -164,6 +214,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Show test ASCII art, then the Ellie icon, in the content window.",
     )
+    parser.add_argument("--restart-ready-event", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--restart-parent-pid", type=int, default=0, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -205,7 +257,10 @@ def main() -> int:
         log.error("Ellie is built for Windows 10/11.")
         return 1
 
-    if not _acquire_single_instance():
+    if not _acquire_single_instance(
+        wait_for_release=bool(args.restart_ready_event),
+        expected_parent_pid=args.restart_parent_pid or None,
+    ):
         log.info("Ellie is already running; skipping duplicate launch.")
         popup_debug.event("DUPLICATE_EXIT", pid=os.getpid())
         return 0
@@ -224,15 +279,19 @@ def main() -> int:
         return 1
 
     quit_event = threading.Event()
+    shutdown_lock = threading.Lock()
     assistant: EllieAssistant | None = None
     tray: TrayController | None = None
+    restart_requested = False
+    restart_handoff: RestartHandoff | None = None
 
     def request_quit() -> None:
-        if quit_event.is_set():
-            return
-        popup_debug.event("QUIT_REQUESTED")
-        log.info("Quit requested.")
-        quit_event.set()
+        with shutdown_lock:
+            if quit_event.is_set():
+                return
+            popup_debug.event("QUIT_REQUESTED")
+            log.info("Quit requested.")
+            quit_event.set()
         if assistant is not None:
             try:
                 assistant.request_stop()
@@ -265,15 +324,68 @@ def main() -> int:
         if assistant is not None:
             assistant.toggle_screen_awareness()
 
+    def on_restart() -> None:
+        if assistant is not None:
+            assistant.request_restart()
+
+    def signal_ready() -> None:
+        if args.restart_ready_event:
+            listener = assistant.listener if assistant is not None else None
+            deadline = time.monotonic() + 8.0
+            while (
+                listener is not None
+                and not listener.is_healthy
+                and not listener.startup_failed
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.1)
+            if listener is None or not listener.is_healthy:
+                log.error("Replacement listener did not become healthy; ready event was not signalled.")
+                request_quit()
+                return
+            try:
+                signal_restart_ready(args.restart_ready_event)
+            except OSError:
+                log.exception("Could not signal replacement readiness to the old process.")
+                request_quit()
+                return
+            log.info("Replacement instance is ready (pid=%d).", os.getpid())
+
+    def on_startup_failed() -> None:
+        if args.restart_ready_event:
+            log.error("Replacement instance failed during startup.")
+            request_quit()
+
+    def begin_restart_handoff() -> bool:
+        nonlocal restart_requested, restart_handoff
+        with shutdown_lock:
+            if restart_requested or quit_event.is_set():
+                return False
+            try:
+                restart_handoff = start_replacement(base_dir / "ellie.py")
+            except Exception as exc:
+                log.exception("Could not launch replacement Ellie instance")
+                hud.set_reply(f"I couldn't start the restart: {exc}")
+                hud.set_status("Error", "Restart handoff could not start.")
+                hud.show("runtime_error")
+                return False
+            restart_requested = True
+        popup_debug.event(
+            "RESTART_CHILD_STARTED", pid=restart_handoff.process.pid, parent_pid=os.getpid()
+        )
+        request_quit()
+        return True
+
     def on_health_query() -> int:
         listener = assistant.listener if assistant is not None else None
         if listener is None:
-            return 0
+            return 32 if assistant is not None and assistant.is_restart_pending else 0
         return (
             (2 if listener.is_healthy else 0)
             | (4 if listener.startup_complete else 0)
             | (8 if listener.startup_failed else 0)
             | (16 if assistant is not None and assistant.is_screen_awareness_enabled else 0)
+            | (32 if assistant is not None and assistant.is_restart_pending else 0)
         )
 
     def should_close() -> bool:
@@ -297,6 +409,9 @@ def main() -> int:
             start_hidden=bool(args.hidden),
             on_paused_change=on_paused_change,
             on_mode_change=on_mode_change,
+            on_restart_requested=begin_restart_handoff,
+            on_ready=signal_ready,
+            on_startup_failed=on_startup_failed,
         )
     except Exception as exc:
         print(f"[Ellie] Could not initialise the assistant: {exc}")
@@ -323,6 +438,7 @@ def main() -> int:
         on_reload_popup_position=on_reload_popup_position,
         on_health_query=on_health_query,
         on_toggle_screen_awareness=on_toggle_screen_awareness,
+        on_restart=on_restart,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",
@@ -354,16 +470,24 @@ def main() -> int:
     assistant.start()
     if args.test_content_window:
         hud.show("f9")
-        hud.show_content_text(
-            "  .-=====-.\n"
-            " /  ELLIE  \\\n"
-            "|  +----+  |\n"
-            "|  | :-) |  |\n"
-            "|  +----+  |\n"
-            " \\________/"
+        test_moods = (
+            ("I finally fixed the bug.", "I'm proud of you."),
+            ("I've had a rough day and feel anxious.", "I'm here with you."),
+            ("I'm exhausted and need sleep.", "Go get some rest."),
+            ("You forgot again?", "Still procrastinating?"),
+            ("What's up?", "Not much."),
         )
+        for index, (user_text, reply) in enumerate(test_moods):
+            timer = threading.Timer(
+                index * 1.5,
+                lambda user_text=user_text, reply=reply: hud.show_content_text(
+                    mood_art_for(user_text, reply)
+                ),
+            )
+            timer.daemon = True
+            timer.start()
         image_timer = threading.Timer(
-            6.0,
+            len(test_moods) * 1.5,
             lambda: hud.show_content_image(str(base_dir / "assets" / "ellie.ico")),
         )
         image_timer.daemon = True
@@ -380,14 +504,36 @@ def main() -> int:
         quit_event.set()
         print("[Ellie] Shutting down...")
         try:
+            assistant.shutdown()
+        except Exception:
+            log.exception("Error during shutdown")
+        if restart_handoff is not None:
+            # Keep restart status visible through one control-panel health poll.
+            time.sleep(2.2)
+        try:
             tray.stop()
         except Exception:
             log.exception("Error stopping tray")
         try:
-            assistant.shutdown()
+            hud.close()
         except Exception:
-            log.exception("Error during shutdown")
-        _release_single_instance()
+            log.exception("Error closing HUD renderer")
+        if restart_handoff is not None:
+            _release_single_instance()
+            try:
+                if restart_handoff.wait_until_ready(_RESTART_READY_TIMEOUT_SECONDS):
+                    log.info("Replacement Ellie reported ready; old process is exiting.")
+                else:
+                    log.error(
+                        "Replacement Ellie did not report ready within %.0f seconds "
+                        "(child exit code=%s).",
+                        _RESTART_READY_TIMEOUT_SECONDS,
+                        restart_handoff.process.poll(),
+                    )
+            finally:
+                restart_handoff.close()
+        else:
+            _release_single_instance()
     return 0
 
 

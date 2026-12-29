@@ -35,12 +35,14 @@ from gemini_client import GeminiChat, GeminiError
 from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
+from mood_art import mood_art_for
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from screen_awareness import (
     ForegroundWindow,
     ScreenAwarenessWatcher,
     parse_awareness_command,
 )
+from restart_handoff import is_self_restart_request
 from speech_to_text import SpeechToText, SpeechToTextError
 from tts import TTSPlayer, TTSError
 from wake_aliases import parse_wake_alias
@@ -221,11 +223,17 @@ class EllieAssistant:
         start_hidden: bool = False,
         on_paused_change: Callable[[bool], None] | None = None,
         on_mode_change: Callable[[str], None] | None = None,
+        on_restart_requested: Callable[[], bool] | None = None,
+        on_ready: Callable[[], None] | None = None,
+        on_startup_failed: Callable[[], None] | None = None,
     ) -> None:
         self.hud = hud
         self.start_hidden = start_hidden
         self._on_paused_change = on_paused_change
         self._on_mode_change = on_mode_change
+        self._on_restart_requested = on_restart_requested
+        self._on_ready = on_ready
+        self._on_startup_failed = on_startup_failed
         self.tts = TTSPlayer()
         self.tts.set_error_listener(self._on_tts_engine_error)
         self.stt = SpeechToText()
@@ -251,6 +259,8 @@ class EllieAssistant:
         self._paused = False
         self._toggle_hide_gen = 0
         self._shutdown = threading.Event()
+        self._restart_pending = threading.Event()
+        self._restart_lock = threading.Lock()
 
         # Listener-startup handshake (written by listener thread, read by worker).
         self._listener_status_event = threading.Event()
@@ -304,6 +314,23 @@ class EllieAssistant:
 
     def toggle_screen_awareness(self) -> bool:
         return self.screen_awareness.toggle()
+
+    @property
+    def is_restart_pending(self) -> bool:
+        return self._restart_pending.is_set()
+
+    def request_restart(self) -> bool:
+        """Queue one user-requested restart after Ellie confirms it aloud."""
+        with self._restart_lock:
+            if self._shutdown.is_set() or self._restart_pending.is_set():
+                return False
+            self._restart_pending.set()
+        self._events.put(("restart", self._current_gen()))
+        return True
+
+    def _clear_restart_pending(self) -> None:
+        with self._restart_lock:
+            self._restart_pending.clear()
 
     def _notify_paused(self, paused: bool) -> None:
         if self._on_paused_change is not None:
@@ -665,13 +692,30 @@ class EllieAssistant:
     # ================================================================== worker
     def _run(self) -> None:
         log.info("Worker started.")
+        startup_succeeded = False
+        startup_failed_notified = False
         try:
             if not self._startup():
+                startup_failed_notified = True
+                if self._on_startup_failed is not None:
+                    self._on_startup_failed()
                 return
+            startup_succeeded = True
+            if self._on_ready is not None:
+                self._on_ready()
             self.screen_awareness.start()
             self._event_loop()
         except Exception:
             log.exception("Unexpected worker crash")
+            if (
+                not startup_succeeded
+                and not startup_failed_notified
+                and self._on_startup_failed is not None
+            ):
+                try:
+                    self._on_startup_failed()
+                except Exception:
+                    log.exception("Startup-failed callback failed")
             print("[Ellie] Unexpected error in the assistant worker. See the log above. Restart Ellie.")
             self.hud.set_status("Error", "Unexpected error - see console. Restart Ellie.")
         finally:
@@ -924,6 +968,7 @@ class EllieAssistant:
         if gen != self._current_gen() or self._shutdown.is_set():
             return
         self.hud.set_reply(reply)
+        self.hud.show_content_text(mood_art_for(prompt, reply))
         print(f"Ellie (screen awareness): {reply}")
         self.hud.show("screen_awareness")
         self._speak_reply(reply, gen)
@@ -971,6 +1016,18 @@ class EllieAssistant:
                     )
                 except Exception:
                     log.exception("Error while processing a screen-awareness observation")
+            elif kind == "restart":
+                try:
+                    self._handle_restart_request(event[1])
+                except Exception as exc:
+                    self._clear_restart_pending()
+                    log.exception("Error while processing restart request")
+                    try:
+                        self.hud.set_reply(f"I couldn't complete the restart: {exc}")
+                        self.hud.set_status("Error", "Restart failed; Ellie is still running.")
+                        self._restore_listening(self._current_gen())
+                    except Exception:
+                        log.exception("Could not recover the assistant after restart failure")
             elif kind == "utterance":
                 try:
                     self._process_utterance(event[1], event[2])
@@ -1231,6 +1288,10 @@ class EllieAssistant:
 
         self.hud.set_transcript(text, heard=False)
 
+        if is_self_restart_request(text):
+            self.request_restart()
+            return
+
         try:
             handled_memory, memory_reply = self.memory.handle_command(text)
         except Exception:
@@ -1479,6 +1540,7 @@ class EllieAssistant:
             self.hud.set_reply(f"Gemini error: {gemini_fallback_error}; using Qwen.\n\n{reply}")
         else:
             self.hud.set_reply(reply)
+        self.hud.show_content_text(mood_art_for(text, reply))
         print(f"Ellie ({backend}): {reply}")
         self._speak_reply(reply, gen)
 
@@ -1515,6 +1577,54 @@ class EllieAssistant:
         if self._shutdown.is_set() or gen != self._current_gen():
             return
         self._start_followup(gen)
+
+    def _handle_restart_request(self, gen: int) -> None:
+        if gen != self._current_gen() or self._shutdown.is_set():
+            self._clear_restart_pending()
+            return
+
+        line = "Okay, quick reboot. Try not to miss me too much."
+        self.hud.set_reply(line)
+        self.hud.set_status("Speaking", "Restarting after my confirmation...")
+        self.hud.show("speaking")
+        listener = self.listener
+        if listener is not None:
+            listener.set_speaking_muted(True)
+        epoch = self.tts.epoch
+        try:
+            completed = self.tts.speak(line, expected_epoch=epoch)
+        except Exception as exc:
+            log.exception("Restart confirmation could not be spoken")
+            self.hud.set_reply(f"I couldn't confirm the restart aloud: {exc}")
+            self.hud.set_status("Error", "Restart cancelled because voice confirmation failed.")
+            completed = False
+        finally:
+            if listener is not None:
+                listener.set_speaking_muted(
+                    False, cooldown_seconds=config.WAKE_POST_TTS_COOLDOWN_SECONDS
+                )
+
+        if not completed or gen != self._current_gen() or self._shutdown.is_set():
+            self._clear_restart_pending()
+            if not self._shutdown.is_set():
+                self._restore_listening(self._current_gen())
+            return
+
+        try:
+            started = (
+                self._on_restart_requested is not None
+                and self._on_restart_requested()
+            )
+        except Exception:
+            log.exception("Could not begin the restart handoff")
+            self.hud.set_reply("I couldn't start the restart, so I stayed right here.")
+            started = False
+        if not started:
+            self._clear_restart_pending()
+            if self._on_restart_requested is None:
+                self.hud.set_reply("I couldn't start the restart, so I stayed right here.")
+            self.hud.set_status("Error", "Restart handoff could not start.")
+            self._restore_listening(self._current_gen())
 
 
 if __name__ == "__main__":

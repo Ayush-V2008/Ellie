@@ -28,16 +28,20 @@ public partial class MainWindow : Window
     private const int FocusHudCommand = 1004;
     private const int ReloadPopupPositionCommand = 1005;
     private const int ToggleScreenAwarenessCommand = 1006;
+    private const int RestartBackendCommand = 1007;
     private const int BackendPausedFlag = 1;
     private const int BackendReadyFlag = 2;
     private const int BackendStartupCompleteFlag = 4;
     private const int BackendStartupFailedFlag = 8;
     private const int BackendScreenAwarenessFlag = 16;
+    private const int BackendRestartPendingFlag = 32;
     private const int MaxAutomaticRestarts = 4;
     private const double BackendStartupTimeoutSeconds = 180;
+    private const double BackendRestartHandoffTimeoutSeconds = 300;
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
     private readonly Stopwatch _bootClock = new();
+    private readonly Stopwatch _restartHandoffClock = new();
     private readonly List<Line> _waveLines = [];
     private readonly string _repositoryRoot;
     private Process? _backendProcess;
@@ -52,6 +56,8 @@ public partial class MainWindow : Window
     private bool _ready;
     private bool _paused;
     private bool _stopping;
+    private bool _restartHandoffPending;
+    private int _restartHandoffSourcePid;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowW(string? className, string? windowName);
@@ -192,8 +198,61 @@ public partial class MainWindow : Window
         var responding = TryGetBackendState(
             out var processId, out var paused, out var screenAwarenessEnabled,
             out var ready, out var startupComplete,
-            out var startupFailed,
+            out var startupFailed, out var restartPending,
             out var trayFound, out var failureReason);
+
+        if (_restartHandoffPending)
+        {
+            if (responding && processId != _restartHandoffSourcePid && ready)
+            {
+                _restartHandoffPending = false;
+                _restartHandoffClock.Reset();
+                _backendPid = processId;
+                SetReadyState(paused, screenAwarenessEnabled);
+                return;
+            }
+            if (responding && processId == _restartHandoffSourcePid && ready && !restartPending)
+            {
+                _restartHandoffPending = false;
+                _restartHandoffClock.Reset();
+                SetReadyState(paused, screenAwarenessEnabled);
+                return;
+            }
+            if (responding && processId != _restartHandoffSourcePid
+                && startupComplete && startupFailed)
+            {
+                _restartHandoffPending = false;
+                _restartHandoffClock.Reset();
+                SetBackendDownState("Ellie could not finish the restart. Click BOOT ELLIE to try again.");
+                return;
+            }
+            if (!responding && !BackendMutexExists()
+                && _restartHandoffClock.Elapsed.TotalSeconds >= 30)
+            {
+                _restartHandoffPending = false;
+                _restartHandoffClock.Reset();
+                SetBackendDownState("Replacement Ellie did not acquire the instance lock. Click BOOT ELLIE to try again.");
+                return;
+            }
+            if (_restartHandoffClock.Elapsed.TotalSeconds >= BackendRestartHandoffTimeoutSeconds)
+            {
+                _restartHandoffPending = false;
+                _restartHandoffClock.Reset();
+                SetBackendDownState("Restart timed out before Ellie reported ready. Click BOOT ELLIE to try again.");
+                return;
+            }
+            BootPanel.Visibility = Visibility.Visible;
+            BootCountdown.Text = "Ellie is restarting · Releasing voice and graphics resources...";
+            UpdateBootProgress();
+            return;
+        }
+
+        if (responding && restartPending)
+        {
+            BeginRestartHandoff(processId);
+            return;
+        }
+
         if (responding)
         {
             _backendPid = processId;
@@ -238,6 +297,22 @@ public partial class MainWindow : Window
         UpdateBootProgress();
     }
 
+    private void BeginRestartHandoff(int processId)
+    {
+        if (_restartHandoffPending)
+            return;
+
+        _restartHandoffPending = true;
+        _restartHandoffSourcePid = processId;
+        _restartHandoffClock.Restart();
+        _bootClock.Restart();
+        SetRestartingState("Ellie is preparing a clean restart.");
+        BootPanel.Visibility = Visibility.Visible;
+        BootCountdown.Text = "Ellie is restarting · Waiting for a fresh instance...";
+        UpdateBootProgress();
+        _bootTimer.Start();
+    }
+
     private void BackendTimer_Tick(object? sender, EventArgs e)
     {
         if (_bootTimer.IsEnabled)
@@ -275,8 +350,13 @@ public partial class MainWindow : Window
         var responding = TryGetBackendState(
             out var processId, out var paused, out var screenAwarenessEnabled,
             out var ready, out var startupComplete,
-            out var startupFailed,
+            out var startupFailed, out var restartPending,
             out _, out var failureReason);
+        if (responding && restartPending)
+        {
+            BeginRestartHandoff(processId);
+            return;
+        }
         if (responding && ready)
         {
             _backendPid = processId;
@@ -643,6 +723,7 @@ public partial class MainWindow : Window
         out bool ready,
         out bool startupComplete,
         out bool startupFailed,
+        out bool restartPending,
         out bool trayFound,
         out string failureReason)
     {
@@ -654,6 +735,7 @@ public partial class MainWindow : Window
         ready = false;
         startupComplete = false;
         startupFailed = false;
+        restartPending = false;
         failureReason = "Backend tray IPC window was not found.";
         if (trayWindow == IntPtr.Zero)
             return false;
@@ -693,6 +775,7 @@ public partial class MainWindow : Window
         ready = (flags & BackendReadyFlag) != 0;
         startupComplete = (flags & BackendStartupCompleteFlag) != 0;
         startupFailed = (flags & BackendStartupFailedFlag) != 0;
+        restartPending = (flags & BackendRestartPendingFlag) != 0;
         failureReason = ready
             ? ""
             : startupComplete
@@ -721,6 +804,7 @@ public partial class MainWindow : Window
         PauseButton.IsEnabled = true;
         PauseButton.Content = paused ? "RESUME" : "PAUSE";
         StopButton.IsEnabled = true;
+        RestartButton.IsEnabled = true;
         ScreenAwarenessButton.IsEnabled = true;
         ScreenAwarenessButton.Content = screenAwarenessEnabled
             ? "SCREEN AWARENESS: ON"
@@ -754,6 +838,7 @@ public partial class MainWindow : Window
         PauseButton.IsEnabled = false;
         PauseButton.Content = "PAUSE";
         StopButton.IsEnabled = false;
+        RestartButton.IsEnabled = false;
         ScreenAwarenessButton.IsEnabled = false;
         ScreenAwarenessButton.Content = "SCREEN AWARENESS: OFF";
         ApplyState("Offline");
@@ -770,6 +855,7 @@ public partial class MainWindow : Window
         BootButton.IsEnabled = false;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        RestartButton.IsEnabled = false;
         ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Restarting");
         SetStatus("Backend restarting", StateBrushColor("Restarting"));
@@ -787,6 +873,7 @@ public partial class MainWindow : Window
         BootButton.Foreground = new SolidColorBrush(MediaColor.FromRgb(7, 18, 12));
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        RestartButton.IsEnabled = false;
         ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Restarting");
         SetStatus("Backend down", StateBrushColor("Restarting"));
@@ -817,6 +904,7 @@ public partial class MainWindow : Window
         BootButton.IsEnabled = true;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        RestartButton.IsEnabled = false;
         ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Offline");
         SetStatus("Startup error", MediaColor.FromRgb(255, 93, 93));
@@ -842,6 +930,16 @@ public partial class MainWindow : Window
             PostMessageW(trayWindow, WmCommand, (IntPtr)ToggleScreenAwarenessCommand, IntPtr.Zero);
     }
 
+    private void Restart_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+            return;
+        var trayWindow = FindTrayWindow();
+        if (trayWindow != IntPtr.Zero
+            && PostMessageW(trayWindow, WmCommand, (IntPtr)RestartBackendCommand, IntPtr.Zero))
+            BeginRestartHandoff(_backendPid);
+    }
+
     private void Stop_Click(object sender, RoutedEventArgs e)
     {
         if (!_ready || System.Windows.MessageBox.Show(this,
@@ -855,6 +953,7 @@ public partial class MainWindow : Window
         _stopping = true;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        RestartButton.IsEnabled = false;
         ScreenAwarenessButton.IsEnabled = false;
         SetStatus("Stopping", MediaColor.FromRgb(244, 189, 88));
         CenterHeadline.Text = "ELLIE IS STOPPING";

@@ -294,16 +294,21 @@
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="BootButton" Grid.Column="0" Content="BOOT ELLIE"
                 Style="{StaticResource ButtonBase}" Background="#39E58C"
-                Foreground="#07120C" Margin="0,0,8,0" Click="Boot_Click"/>
+                Foreground="#07120C" Margin="0,0,6,0" Click="Boot_Click"/>
         <Button x:Name="PauseButton" Grid.Column="1" Content="PAUSE"
-                Style="{StaticResource ButtonBase}" IsEnabled="False" Margin="8,0"
+                Style="{StaticResource ButtonBase}" IsEnabled="False" Margin="6,0"
                 Click="Pause_Click"/>
-        <Button x:Name="StopButton" Grid.Column="2" Content="STOP"
+        <Button x:Name="RestartButton" Grid.Column="2" Content="RESTART"
+                Style="{StaticResource ButtonBase}" Background="#2C1F27"
+                Foreground="#FFB1BA" IsEnabled="False" Margin="6,0"
+                Click="Restart_Click"/>
+        <Button x:Name="StopButton" Grid.Column="3" Content="STOP"
                 Style="{StaticResource ButtonBase}" Background="#3A2024"
-                Foreground="#FF8C91" IsEnabled="False" Margin="8,0,0,0"
+                Foreground="#FF8C91" IsEnabled="False" Margin="6,0,0,0"
                 Click="Stop_Click"/>
       </Grid>
       <Button x:Name="ScreenAwarenessButton" Content="SCREEN AWARENESS: OFF"
