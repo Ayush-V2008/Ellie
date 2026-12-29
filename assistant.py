@@ -28,6 +28,7 @@ from typing import Callable
 import numpy as np
 
 import art_generator
+import chat_history
 import config
 import model_control
 import popup_debug
@@ -269,6 +270,9 @@ class EllieAssistant:
         self.sense_voice = SenseVoiceSTT() if self._verify_backend == "sensevoice" else None
         self.chat = GeminiChat()
         self.memory = self.chat.memory
+        self.chat_history = chat_history.ChatHistoryWriter(
+            Path(__file__).resolve().parent / "data" / "chat_history.jsonl"
+        )
         self.local_chat = OllamaChat()
         self._screen_vision_lock = threading.Lock()
         self._pending_screen_peek_lock = threading.Lock()
@@ -1399,6 +1403,9 @@ class EllieAssistant:
         if gen != self._current_gen() or self._shutdown.is_set():
             return
         self.hud.set_reply(reply)
+        source = "proactive" if idle_nag else "screen_peek"
+        user_note = f"[{window_title}] {observation}".strip() if observation else f"[{window_title}] idle"
+        self._log_chat_exchange(user_note, reply, source)
         self._show_mood_art(prompt, reply)
         print(f"Ellie (screen awareness): {reply}")
         self.hud.show("screen_awareness")
@@ -1440,6 +1447,7 @@ class EllieAssistant:
             elif kind == "timer_done":
                 message = "Timer done."
                 self.hud.set_reply(message)
+                self._log_chat_exchange("Timer done", message, "proactive")
                 self._speak_reply(message, self._current_gen())
             elif kind == "screen_observation":
                 try:
@@ -1659,6 +1667,7 @@ class EllieAssistant:
         if gen != self._current_gen():
             return
 
+        source = "typed" if typed_text is not None else "voice"
         if typed_text is None:
             self.hud.set_status("Thinking", "Transcribing...")
             try:
@@ -1673,6 +1682,7 @@ class EllieAssistant:
                     "the model. Check the console and try again."
                 )
                 self.hud.set_reply(message)
+                self._log_chat_exchange(text, message, source)
                 self._speak_reply(message, gen)
                 return
             text = " ".join((transcript.text or "").split()).strip()
@@ -1733,6 +1743,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(memory_reply)
+            self._log_chat_exchange(text, memory_reply, source)
             print(f"Ellie (memory): {memory_reply}")
             self._speak_reply(memory_reply, gen)
             return
@@ -1743,6 +1754,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(praise_reply)
+            self._log_chat_exchange(text, praise_reply, source)
             print(f"Ellie (art): {praise_reply}")
             self._speak_reply(praise_reply, gen)
             return
@@ -1788,6 +1800,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(reply)
+            self._log_chat_exchange(text, reply, source)
             print(f"Ellie (mode): {reply}")
             self._speak_reply(reply, gen)
             return
@@ -1806,6 +1819,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(reply)
+            self._log_chat_exchange(text, reply, source)
             print(f"Ellie (screen awareness): {reply}")
             self._speak_reply(reply, gen)
             return
@@ -1822,6 +1836,7 @@ class EllieAssistant:
                 else:
                     self.hud.set_status("Error", "Could not capture the screen.")
                     self.hud.set_reply(str(exc))
+                    self._log_chat_exchange(text, str(exc), source)
                     self.hud.show("screen_awareness_error")
                 self._speak_reply(str(exc), gen)
                 return
@@ -1829,11 +1844,13 @@ class EllieAssistant:
                 msg = gate_message or "I couldn't safely capture the screen."
                 log.info("VISION_SKIPPED (reason=%s).", msg)
                 self.hud.set_reply(msg)
+                self._log_chat_exchange(text, msg, source)
                 self._speak_reply(msg, gen)
                 return
             if not self.screen_awareness.enabled:
                 msg = "Screen awareness was turned off, so I discarded that screenshot."
                 self.hud.set_reply(msg)
+                self._log_chat_exchange(text, msg, source)
                 self._speak_reply(msg, gen)
                 return
             self.hud.set_status("Looking", "Looking at your screen...")
@@ -1864,6 +1881,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(reply)
+            self._log_chat_exchange(text, reply, source)
             print(f"Ellie (vision): {reply}")
             self._speak_reply(reply, gen)
             return
@@ -1874,6 +1892,7 @@ class EllieAssistant:
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
             self.hud.set_reply(content_reply)
+            self._log_chat_exchange(text, content_reply, source)
             print(f"Ellie (local): {content_reply}")
             self._speak_reply(content_reply, gen)
             return
@@ -1894,6 +1913,7 @@ class EllieAssistant:
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
                 self.hud.set_reply(reply)
+                self._log_chat_exchange(text, reply, source)
                 print(f"Ellie (local): {reply}")
                 self._speak_reply(reply, gen)
                 return
@@ -1948,6 +1968,7 @@ class EllieAssistant:
                 log.error("Forced Qwen reply failed: %s", qwen_exc)
                 print(f"[Ellie] Qwen error: {qwen_exc}")
                 self.hud.set_reply(message)
+                self._log_chat_exchange(text, message, source)
                 self._speak_reply(message, gen)
                 return
         else:
@@ -1995,10 +2016,21 @@ class EllieAssistant:
         else:
             self.hud.set_reply(reply)
         self._show_mood_art(text, reply)
+        self._log_chat_exchange(text, reply, source)
         print(f"Ellie ({backend}): {reply}")
         self._speak_reply(reply, gen)
 
     # -------------------------------------------------------------- speak reply
+    def _log_chat_exchange(self, user_text: str, reply: str, source: str) -> None:
+        """Single central hook for persisting a finished exchange."""
+        writer = getattr(self, "chat_history", None)
+        if writer is None:
+            return
+        try:
+            writer.append_exchange(user_text, reply, source)
+        except Exception as exc:  # noqa: BLE001 - never interrupt chat
+            log.warning("CHAT_HISTORY_WRITE_FAILED error=%s", exc)
+
     def _speak_reply(self, reply: str, gen: int) -> None:
         if gen != self._current_gen() or self._shutdown.is_set():
             return
