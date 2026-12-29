@@ -92,7 +92,9 @@ def _write_config(data: dict) -> bool:
 
 def get_screen_awareness_enabled() -> bool:
     with _state_lock:
-        return _read_config().get("screen_awareness_enabled") is True
+        value = _read_config().get("screen_awareness_enabled")
+    # Cheap screen awareness is on by default; only an explicit false disables it.
+    return value is not False
 
 
 def set_screen_awareness_enabled(enabled: bool) -> bool:

@@ -41,6 +41,7 @@ from mood_art import classify_mood, is_praise_for_art
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from screen_awareness import (
     ForegroundWindow,
+    PENDING_STALE_SECONDS,
     ScreenAwarenessWatcher,
     parse_awareness_command,
 )
@@ -269,12 +270,15 @@ class EllieAssistant:
         self.memory = self.chat.memory
         self.local_chat = OllamaChat()
         self._screen_vision_lock = threading.Lock()
+        self._pending_screen_peek_lock = threading.Lock()
+        self._pending_screen_peek: tuple[float, str, str, bool] | None = None
         self.screen_awareness = ScreenAwarenessWatcher(
             capture=lambda: capture_screen_jpeg(max_width=1280, quality=70),
             observe=self._observe_screen,
             on_observation=self._queue_screen_observation,
             on_idle_nag=self._queue_idle_nag,
             on_error=self._show_screen_awareness_error,
+            is_busy=self._is_screen_peek_busy,
         )
         self.command_handler: LocalCommandHandler | None = None
         self.listener: AudioListener | None = None
@@ -1261,6 +1265,45 @@ class EllieAssistant:
         with self._screen_vision_lock:
             return self.chat.observe_screen(image_bytes, window_title)
 
+    def _is_screen_peek_busy(self) -> bool:
+        """True while the user/Ellie is speaking or transcript review is open."""
+        shutdown = getattr(self, "_shutdown", None)
+        if shutdown is not None and shutdown.is_set():
+            return True
+        listener = getattr(self, "listener", None)
+        if listener is not None:
+            if bool(getattr(listener, "is_user_speaking", False)):
+                return True
+            if bool(getattr(listener, "is_speaking_muted", False)):
+                return True
+        tts = getattr(self, "tts", None)
+        if tts is not None:
+            if bool(getattr(tts, "is_speaking", False)):
+                return True
+            if bool(getattr(tts, "_playing", False)):
+                return True
+            try:
+                if int(getattr(tts, "_xtts_busy", 0) or 0) > 0:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        hud = getattr(self, "hud", None)
+        if hud is not None:
+            review_open = getattr(hud, "is_transcript_review_open", False)
+            if callable(review_open):
+                try:
+                    review_open = review_open()
+                except Exception:
+                    log.debug("Transcript review state check failed", exc_info=True)
+                    review_open = False
+            if review_open:
+                return True
+            if getattr(hud, "_review_generation", None) is not None:
+                return True
+            if getattr(hud, "_review_pending", None) is not None:
+                return True
+        return False
+
     def _queue_screen_observation(self, observation: str, window: ForegroundWindow) -> None:
         if self._shutdown.is_set() or not self.screen_awareness.enabled:
             return
@@ -1273,6 +1316,45 @@ class EllieAssistant:
             return
         self._events.put(
             ("screen_observation", self._current_gen(), "", window.title, True)
+        )
+
+    def _defer_screen_observation(
+        self, observation: str, window_title: str, idle_nag: bool
+    ) -> None:
+        with self._pending_screen_peek_lock:
+            self._pending_screen_peek = (
+                time.monotonic(),
+                observation,
+                window_title,
+                idle_nag,
+            )
+
+    def _flush_pending_screen_peek(self) -> None:
+        lock = getattr(self, "_pending_screen_peek_lock", None)
+        if lock is None:
+            return
+        with lock:
+            pending = self._pending_screen_peek
+        if pending is None:
+            return
+        created_at, observation, window_title, idle_nag = pending
+        now = time.monotonic()
+        if now - created_at > PENDING_STALE_SECONDS:
+            with lock:
+                if self._pending_screen_peek is pending:
+                    self._pending_screen_peek = None
+            log.info(
+                "SCREEN_PEEK_DROP reason=stale age=%.1f trigger=event",
+                now - created_at,
+            )
+            return
+        if self._is_screen_peek_busy():
+            return
+        with lock:
+            if self._pending_screen_peek is pending:
+                self._pending_screen_peek = None
+        self._handle_screen_observation(
+            self._current_gen(), observation, window_title, idle_nag
         )
 
     def _show_screen_awareness_error(self, message: str) -> None:
@@ -1291,6 +1373,10 @@ class EllieAssistant:
             or not self.screen_awareness.enabled
         ):
             return
+        if self._is_screen_peek_busy():
+            log.info("SCREEN_PEEK_SKIP reason=busy trigger=event")
+            self._defer_screen_observation(observation, window_title, idle_nag)
+            return
         if idle_nag:
             prompt = (
                 f"Screen awareness noticed that the foreground window '{window_title}' has stayed "
@@ -1299,7 +1385,7 @@ class EllieAssistant:
             )
         else:
             prompt = (
-                f"Opt-in screen awareness noticed this grounded detail: {observation} "
+                f"Screen awareness noticed this grounded detail: {observation} "
                 f"The foreground window title is '{window_title}'. React with one short, teasing "
                 "companion comment in English. Do not claim more than the observation supports."
             )
@@ -1327,6 +1413,7 @@ class EllieAssistant:
                     self.stt.unload_if_idle(300.0)
                 except Exception:
                     log.debug("STT idle unload failed", exc_info=True)
+            self._flush_pending_screen_peek()
             try:
                 event = self._events.get(timeout=0.1)
             except queue.Empty:
@@ -1709,9 +1796,11 @@ class EllieAssistant:
         if awareness_request is not None:
             enabled = self.screen_awareness.set_enabled(awareness_request)
             reply = (
-                "Screen awareness is on. I only inspect a changed window when it's safe."
+                "Screen awareness is on. I'll quietly notice when your screen changes. "
+                "Say 'stop watching' to turn it off."
                 if enabled
-                else "Screen awareness is off. I won't capture your screen."
+                else "Screen awareness is off. I won't capture your screen. "
+                "Say 'watch again' to turn it back on."
             )
             if gen != self._current_gen() or self._shutdown.is_set():
                 return

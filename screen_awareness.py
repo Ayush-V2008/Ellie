@@ -1,4 +1,4 @@
-"""Local foreground-window monitoring and opt-in screen awareness."""
+"""Local foreground-window monitoring and cheap screen awareness."""
 
 from __future__ import annotations
 
@@ -6,7 +6,9 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import logging
+import math
 import os
+import random
 import re
 import threading
 import time
@@ -16,15 +18,94 @@ import model_control
 
 log = logging.getLogger(__name__)
 
-POLL_SECONDS = 5.0
+POLL_SECONDS = 2.0
+PEEK_INTERVAL_SECONDS = 2.0
 SCREENSHOT_COOLDOWN_SECONDS = 60.0
-COMMENT_COOLDOWN_SECONDS = 180.0
+COMMENT_COOLDOWN_SECONDS = 60.0
+COMMENT_COOLDOWN_MIN_SECONDS = 45.0
+COMMENT_COOLDOWN_MAX_SECONDS = 90.0
 IDLE_NAG_SECONDS = 45 * 60.0
 _BACKOFF_CAP_SECONDS = 15 * 60.0
 _FULLSCREEN_TOLERANCE_PIXELS = 2
 _OWN_PROCESS_NAMES = frozenset({"ellie.exe", "ellie"})
 
+# Cheap visual fingerprint: 160x90 grayscale, compared outside the orb/panel mask.
+THUMBNAIL_SIZE = (160, 90)
+PIXEL_DIFF_THRESHOLD = 12
+DIFF_THRESHOLD = 0.02
+STABLE_SECONDS = 3.0
+PENDING_STALE_SECONDS = 30.0
+# Normalized (x0, y0, x1, y1) bottom-center region occupied by Ellie's orb/panel.
+MASK_REGION = (0.25, 0.55, 0.75, 1.0)
+
 RectTuple = tuple[int, int, int, int]
+
+
+def to_thumbnail(image: object) -> object:
+    """Return a 160x90 grayscale PIL thumbnail for cheap frame diffing."""
+    from PIL import Image
+
+    if isinstance(image, Image.Image):
+        converted = image.convert("L")
+    else:
+        converted = Image.fromarray(image).convert("L")  # type: ignore[arg-type]
+    return converted.resize(THUMBNAIL_SIZE, Image.Resampling.BILINEAR)
+
+
+def capture_screen_thumbnail() -> object:
+    """Grab the primary screen and downscale it for the cheap diff loop."""
+    from PIL import ImageGrab
+
+    try:
+        image = ImageGrab.grab(all_screens=False)
+    except Exception:
+        image = ImageGrab.grab()
+    return to_thumbnail(image)
+
+
+def _unmasked_pixels(
+    height: int, width: int, region: tuple[float, float, float, float] = MASK_REGION
+) -> object:
+    import numpy as np
+
+    valid = np.ones((height, width), dtype=bool)
+    x0 = max(0, min(width, int(width * region[0])))
+    y0 = max(0, min(height, int(height * region[1])))
+    x1 = max(0, min(width, int(math.ceil(width * region[2]))))
+    y1 = max(0, min(height, int(math.ceil(height * region[3]))))
+    if x1 > x0 and y1 > y0:
+        valid[y0:y1, x0:x1] = False
+    return valid
+
+
+def compute_frame_diff(
+    previous: object,
+    current: object,
+    *,
+    pixel_threshold: int = PIXEL_DIFF_THRESHOLD,
+    mask_region: tuple[float, float, float, float] = MASK_REGION,
+) -> float:
+    """Fraction of unmasked pixels whose grayscale value changed noticeably."""
+    import numpy as np
+
+    prev = np.asarray(to_thumbnail(previous), dtype=np.int16)
+    cur = np.asarray(to_thumbnail(current), dtype=np.int16)
+    if prev.shape != cur.shape:
+        raise ValueError(f"thumbnail shape mismatch: {prev.shape} != {cur.shape}")
+    valid = _unmasked_pixels(prev.shape[0], prev.shape[1], mask_region)
+    total = int(np.count_nonzero(valid))
+    if total <= 0:
+        return 0.0
+    changed = np.abs(cur - prev) > int(pixel_threshold)
+    return float(np.count_nonzero(changed & valid) / total)
+
+
+@dataclass
+class _PendingPeek:
+    created_at: float
+    reason: str
+    window: "ForegroundWindow"
+    observation: str | None = None
 
 
 def parse_awareness_command(text: str) -> bool | None:
@@ -42,9 +123,20 @@ def parse_awareness_command(text: str) -> bool | None:
         cleaned,
     )
     cleaned = cleaned.removesuffix(" please").strip()
-    if cleaned in {"start watching", "start screen awareness", "enable screen awareness"}:
+    if cleaned in {
+        "start watching",
+        "watch again",
+        "resume watching",
+        "start watching again",
+        "start screen awareness",
+        "enable screen awareness",
+    }:
         return True
-    if cleaned in {"stop watching", "stop screen awareness", "disable screen awareness"}:
+    if cleaned in {
+        "stop watching",
+        "stop screen awareness",
+        "disable screen awareness",
+    }:
         return False
     return None
 
@@ -397,6 +489,8 @@ class ScreenAwarenessWatcher:
         on_idle_nag: Callable[[ForegroundWindow], None],
         on_error: Callable[[str], None],
         poll: Callable[[], ForegroundWindow | None] = get_foreground_window,
+        is_busy: Callable[[], bool] | None = None,
+        capture_thumb: Callable[[], object] | None = None,
     ) -> None:
         self._capture = capture
         self._observe = observe
@@ -404,6 +498,8 @@ class ScreenAwarenessWatcher:
         self._on_idle_nag = on_idle_nag
         self._on_error = on_error
         self._poll = poll
+        self._is_busy = is_busy or (lambda: False)
+        self._capture_thumb = capture_thumb or capture_screen_thumbnail
         self._enabled = model_control.get_screen_awareness_enabled()
         self._enabled_lock = threading.Lock()
         self._capture_lock = threading.Lock()
@@ -414,10 +510,16 @@ class ScreenAwarenessWatcher:
         self._same_since = 0.0
         self._last_capture_at = float("-inf")
         self._last_comment_at = float("-inf")
+        self._next_comment_at = float("-inf")
         self._error_count = 0
         self._retry_after = 0.0
         self._last_pause_reason: str | None = None
         self._last_non_own_window: ForegroundWindow | None = None
+        # Cheap visual diff state.
+        self._last_thumb: object | None = None
+        self._pending_diff_change = False
+        self._last_change_at = 0.0
+        self._pending_peek: _PendingPeek | None = None
 
     @property
     def enabled(self) -> bool:
@@ -432,8 +534,8 @@ class ScreenAwarenessWatcher:
                 changed = enabled != self._enabled
                 self._enabled = enabled
         if changed:
-            self._last_key = None
-            self._same_since = 0.0
+            self._reset_visual_state()
+            self._last_pause_reason = None
             log.info("SCREEN_AWARENESS %s.", "enabled" if enabled else "disabled")
         return enabled
 
@@ -443,6 +545,7 @@ class ScreenAwarenessWatcher:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        self._stop.clear()
         self._thread = threading.Thread(
             target=self._run, name="ellie-screen-awareness", daemon=True
         )
@@ -453,6 +556,14 @@ class ScreenAwarenessWatcher:
         thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.0)
+
+    def _reset_visual_state(self) -> None:
+        self._last_key = None
+        self._same_since = 0.0
+        self._last_thumb = None
+        self._pending_diff_change = False
+        self._last_change_at = 0.0
+        self._pending_peek = None
 
     def _current_window(self) -> ForegroundWindow | None:
         """Resolve the monitored foreground window, ignoring Ellie's own windows."""
@@ -583,16 +694,99 @@ class ScreenAwarenessWatcher:
             log.info("SCREEN_AWARENESS_PAUSED (reason=%s).", reason)
             self._last_pause_reason = reason
 
-    def _handle_change(self, window: ForegroundWindow, now: float) -> None:
-        if self._is_backing_off() or now - self._last_capture_at < SCREENSHOT_COOLDOWN_SECONDS:
+    def _cooldown_active(self, now: float) -> bool:
+        return now < self._next_comment_at
+
+    @staticmethod
+    def _log_peek_skip(reason: str, *, trigger: str, window: ForegroundWindow | None = None) -> None:
+        if window is None:
+            log.info("SCREEN_PEEK_SKIP reason=%s trigger=%s", reason, trigger)
+        else:
+            log.info(
+                "SCREEN_PEEK_SKIP reason=%s trigger=%s process=%s title=%r",
+                reason,
+                trigger,
+                window.process_name,
+                window.title,
+            )
+
+    def _queue_pending(
+        self,
+        now: float,
+        reason: str,
+        window: ForegroundWindow,
+        observation: str | None = None,
+    ) -> None:
+        # Queue depth is deliberately 1: newest pending peek replaces the older one.
+        self._pending_peek = _PendingPeek(now, reason, window, observation)
+
+    def _trigger_peek(self, reason: str, window: ForegroundWindow, now: float) -> None:
+        if not self.enabled:
+            return
+        log.info(
+            "SCREEN_PEEK_TRIGGER reason=%s process=%s title=%r",
+            reason,
+            window.process_name,
+            window.title,
+        )
+        if window.fullscreen:
+            self._log_peek_skip("fullscreen", trigger=reason, window=window)
+            return
+        if window.locked:
+            self._log_peek_skip("locked", trigger=reason, window=window)
+            return
+        if window.process_name.casefold() in model_control.get_screen_awareness_blocklist():
+            self._log_peek_skip("blocklist", trigger=reason, window=window)
+            return
+        if self._is_backing_off():
+            self._log_peek_skip("cooldown", trigger=reason, window=window)
+            return
+        if self._cooldown_active(now):
+            self._log_peek_skip("cooldown", trigger=reason, window=window)
+            return
+        if self._is_busy():
+            self._log_peek_skip("busy", trigger=reason, window=window)
+            self._queue_pending(now, reason, window)
+            return
+        self._perform_peek(reason, window, now)
+
+    def _process_pending(self, now: float, window: ForegroundWindow) -> None:
+        pending = self._pending_peek
+        if pending is None:
+            return
+        if now - pending.created_at > PENDING_STALE_SECONDS:
+            age = now - pending.created_at
+            self._pending_peek = None
+            log.info("SCREEN_PEEK_DROP reason=stale age=%.1f trigger=%s", age, pending.reason)
+            return
+        if self._is_busy():
+            return
+        if self._cooldown_active(now):
+            self._pending_peek = None
+            self._log_peek_skip("cooldown", trigger=pending.reason, window=pending.window)
+            return
+        self._pending_peek = None
+        if pending.observation is None:
+            self._perform_peek(pending.reason, pending.window, now)
+        else:
+            self._deliver_observation(pending.observation, pending.window, now, pending.reason)
+
+    def _perform_peek(self, reason: str, window: ForegroundWindow, now: float) -> None:
+        if not self.enabled:
+            return
+        if self._is_busy():
+            self._log_peek_skip("busy", trigger=reason, window=window)
+            self._queue_pending(now, reason, window)
+            return
+        if self._cooldown_active(now):
+            self._log_peek_skip("cooldown", trigger=reason, window=window)
             return
         with self._capture_lock:
-            if not self.enabled or now - self._last_capture_at < SCREENSHOT_COOLDOWN_SECONDS:
+            if not self.enabled or self._is_busy():
+                if self.enabled and self._is_busy():
+                    self._log_peek_skip("busy", trigger=reason, window=window)
+                    self._queue_pending(now, reason, window)
                 return
-            current, _message = self._allowed_window(for_user=False)
-            if current is None or _window_key(current) != _window_key(window):
-                return
-            window = current
             self._last_capture_at = now
             image = self._capture()
         if not self.enabled:
@@ -610,40 +804,146 @@ class ScreenAwarenessWatcher:
         if not observation:
             log.info("SCREEN_AWARENESS_SKIP (empty observation).")
             return
-        if now - self._last_comment_at < COMMENT_COOLDOWN_SECONDS:
-            log.info("SCREEN_AWARENESS_COMMENT_SKIPPED (comment cooldown).")
+        self._deliver_observation(observation, window, now, reason)
+
+    def _deliver_observation(
+        self,
+        observation: str,
+        window: ForegroundWindow,
+        now: float,
+        reason: str,
+    ) -> None:
+        if not self.enabled:
+            return
+        if self._cooldown_active(now):
+            self._log_peek_skip("cooldown", trigger=reason, window=window)
+            return
+        if self._is_busy():
+            self._log_peek_skip("busy", trigger=reason, window=window)
+            self._queue_pending(now, reason, window, observation=observation)
             return
         self._last_comment_at = now
+        self._next_comment_at = now + random.uniform(
+            COMMENT_COOLDOWN_MIN_SECONDS, COMMENT_COOLDOWN_MAX_SECONDS
+        )
         self._on_observation(observation, window)
 
+    def _handle_change(self, window: ForegroundWindow, now: float) -> None:
+        """Compatibility hook for a detected foreground-window change."""
+        if self._is_backing_off():
+            return
+        self._trigger_peek("window", window, now)
+
+    def _tick(self, now: float | None = None, window: ForegroundWindow | None = None) -> None:
+        """One cheap-mode iteration: 2s thumbnail diff + window title change."""
+        if not self.enabled:
+            self._reset_visual_state()
+            return
+        now = time.monotonic() if now is None else float(now)
+        try:
+            if window is None:
+                window = self._current_window()
+        except Exception as exc:
+            self.report_error(exc)
+            return
+        if window is None:
+            self._pause("no active window")
+            self._reset_visual_state()
+            return
+
+        blocked = model_control.get_screen_awareness_blocklist()
+        if window.locked:
+            if self._last_pause_reason is None or not self._last_pause_reason.startswith("screen locked"):
+                self._log_peek_skip("fullscreen", trigger="locked", window=window)
+            self._pause("screen locked")
+            self._reset_visual_state()
+            return
+        if window.fullscreen:
+            if self._last_pause_reason is None or not self._last_pause_reason.startswith("fullscreen"):
+                self._log_peek_skip("fullscreen", trigger="fullscreen", window=window)
+            self._pause(f"fullscreen ({window.fullscreen_reason})")
+            self._reset_visual_state()
+            return
+        if window.process_name.casefold() in blocked:
+            if self._last_pause_reason is None or not self._last_pause_reason.startswith("blocklisted"):
+                self._log_peek_skip("blocklist", trigger="window", window=window)
+            self._pause("blocklisted process")
+            self._reset_visual_state()
+            return
+        self._last_pause_reason = None
+
+        self._process_pending(now, window)
+
+        try:
+            thumb = to_thumbnail(self._capture_thumb())
+        except Exception as exc:
+            self.report_error(exc)
+            return
+
+        if self._last_thumb is None:
+            diff = 0.0
+            self._last_thumb = thumb
+            self._last_change_at = now
+            self._pending_diff_change = False
+        else:
+            diff = compute_frame_diff(self._last_thumb, thumb)
+            self._last_thumb = thumb
+            if diff > DIFF_THRESHOLD:
+                self._pending_diff_change = True
+                self._last_change_at = now
+        log.info(
+            "SCREEN_DIFF diff=%.4f threshold=%.2f changed=%s stable=%.1fs pending_diff=%s",
+            diff,
+            DIFF_THRESHOLD,
+            "yes" if diff > DIFF_THRESHOLD else "no",
+            max(0.0, now - self._last_change_at),
+            "yes" if self._pending_diff_change else "no",
+        )
+
+        key = _window_key(window)
+        if self._last_key is None:
+            self._last_key = key
+            self._same_since = now
+        elif key != self._last_key:
+            self._last_key = key
+            self._same_since = now
+            self._pending_diff_change = False
+            self._last_change_at = now
+            self._trigger_peek("window", window, now)
+            return
+
+        if (
+            self._pending_diff_change
+            and diff <= DIFF_THRESHOLD
+            and now - self._last_change_at >= STABLE_SECONDS
+        ):
+            self._pending_diff_change = False
+            self._trigger_peek("diff", window, now)
+            return
+
+        if now - self._same_since >= IDLE_NAG_SECONDS:
+            if self._is_busy():
+                self._log_peek_skip("busy", trigger="idle", window=window)
+                return
+            if self._cooldown_active(now):
+                self._log_peek_skip("cooldown", trigger="idle", window=window)
+                return
+            self._same_since = now
+            self._last_comment_at = now
+            self._next_comment_at = now + random.uniform(
+                COMMENT_COOLDOWN_MIN_SECONDS, COMMENT_COOLDOWN_MAX_SECONDS
+            )
+            self._on_idle_nag(window)
+
     def _run(self) -> None:
-        while not self._stop.wait(POLL_SECONDS):
+        while not self._stop.is_set():
             if not self.enabled:
-                self._last_key = None
-                self._same_since = 0.0
+                self._reset_visual_state()
                 self._last_pause_reason = None
-                continue
-            try:
-                window, message = self._allowed_window(for_user=False)
-                if window is None:
-                    self._pause(message or "window not allowed")
-                    continue
-                self._last_pause_reason = None
-                now = time.monotonic()
-                key = _window_key(window)
-                if key != self._last_key:
-                    previous_key = self._last_key
-                    self._last_key = key
-                    self._same_since = now
-                    if previous_key is not None:
-                        self._handle_change(window, now)
-                    continue
-                if (
-                    now - self._same_since >= IDLE_NAG_SECONDS
-                    and now - self._last_comment_at >= COMMENT_COOLDOWN_SECONDS
-                ):
-                    self._last_comment_at = now
-                    self._same_since = now
-                    self._on_idle_nag(window)
-            except Exception as exc:
-                self.report_error(exc)
+            else:
+                try:
+                    self._tick()
+                except Exception as exc:
+                    self.report_error(exc)
+            if self._stop.wait(PEEK_INTERVAL_SECONDS):
+                break

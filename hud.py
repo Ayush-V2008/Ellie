@@ -180,6 +180,7 @@ class HUD:
         self._countdown_total = 0.0
         self._countdown_detail = ""
         self._review_generation: int | None = None
+        self._review_pending: int | None = None
         self._renderer_failed = False
         self._popup_anchor = config.load_popup_anchor()
 
@@ -319,9 +320,15 @@ class HUD:
     def set_content_state_handler(self, handler: Callable[[str, object], None]) -> None:
         self._on_content_state = handler
 
+    @property
+    def is_transcript_review_open(self) -> bool:
+        """True from a review request until it is sent or cancelled."""
+        return self._review_generation is not None or self._review_pending is not None
+
     def review_transcript(
         self, text: str, generation: int, seconds: float = 2.0
     ) -> None:
+        self._review_pending = int(generation)
         self._queue.put(
             ("transcript_review", text, (int(generation), max(0.1, float(seconds))))
         )
@@ -359,6 +366,7 @@ class HUD:
                     self._send_renderer({"type": "countdown_clear"})
                     self._transcript = value or "…"
                     self._review_generation = generation
+                    self._review_pending = None
                     if not self._visible:
                         self._visible = True
                         self._send_renderer({"type": "visibility", "visible": True})
@@ -422,6 +430,7 @@ class HUD:
                     self._visible = True
                 elif event == "typed_command":
                     self._review_generation = None
+                    self._review_pending = None
                     if self._on_typed_command is None:
                         log.error("Typed command received before the assistant handler was ready.")
                         continue
@@ -432,6 +441,7 @@ class HUD:
                 elif event == "transcript_review_cancelled":
                     if value == self._review_generation:
                         self._review_generation = None
+                        self._review_pending = None
                         if self._on_transcript_review_cancel is None:
                             log.error("Transcript review was cancelled before its handler was ready.")
                             continue
@@ -501,17 +511,19 @@ class HUD:
                     viewable=viewable,
                 )
                 return
-            if self._review_generation is not None:
+            if self._review_generation is not None or self._review_pending is not None:
                 self._send_renderer({"type": "transcript_review_cancel"})
                 self._review_generation = None
+                self._review_pending = None
             if not self._visible:
                 self._visible = True
                 self._send_renderer({"type": "visibility", "visible": True})
             state = "exit-shown"
         else:
-            if self._review_generation is not None:
+            if self._review_generation is not None or self._review_pending is not None:
                 self._send_renderer({"type": "transcript_review_cancel"})
                 self._review_generation = None
+                self._review_pending = None
             if self._visible:
                 self._visible = False
                 self._send_renderer({"type": "visibility", "visible": False})

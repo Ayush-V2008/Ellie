@@ -6,16 +6,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import assistant
 import model_control
 from gemini_client import GeminiRequestError
 from screen_awareness import (
+    DIFF_THRESHOLD,
     ForegroundWindow,
     ScreenAwarenessWatcher,
+    compute_frame_diff,
     detect_fullscreen,
     parse_awareness_command,
+    to_thumbnail,
 )
 
 
@@ -31,15 +34,18 @@ class ScreenAwarenessTestBase(unittest.TestCase):
 
 
 class ScreenAwarenessSettingsTests(ScreenAwarenessTestBase):
-    def test_awareness_defaults_off_and_persists_toggle(self):
-        self.assertFalse(model_control.get_screen_awareness_enabled())
-        self.assertTrue(model_control.set_screen_awareness_enabled(True))
+    def test_awareness_defaults_on_and_persists_toggle(self):
         self.assertTrue(model_control.get_screen_awareness_enabled())
-        self.assertTrue(
+        self.assertFalse(model_control.set_screen_awareness_enabled(False))
+        self.assertFalse(model_control.get_screen_awareness_enabled())
+        self.assertIs(
             json.loads(model_control.CONFIG_PATH.read_text(encoding="utf-8"))[
                 "screen_awareness_enabled"
-            ]
+            ],
+            False,
         )
+        self.assertTrue(model_control.set_screen_awareness_enabled(True))
+        self.assertTrue(model_control.get_screen_awareness_enabled())
 
     def test_blocklist_is_configurable_and_normalized(self):
         model_control.CONFIG_PATH.write_text(
@@ -54,12 +60,49 @@ class ScreenAwarenessSettingsTests(ScreenAwarenessTestBase):
     def test_voice_commands_only_match_explicit_toggle_phrases(self):
         self.assertIs(parse_awareness_command("Hey Ellie, start watching"), True)
         self.assertIs(parse_awareness_command("stop watching please"), False)
+        self.assertIs(parse_awareness_command("watch again"), True)
         self.assertIsNone(parse_awareness_command("watch this video"))
         self.assertTrue(assistant.is_screen_vision_query("What am I doing?"))
 
 
+def _base_frame():
+    return Image.new("RGB", (160, 90), color="black")
+
+
+def _frame_with_rect(box, color="white"):
+    image = _base_frame()
+    ImageDraw.Draw(image).rectangle(box, fill=color)
+    return image
+
+
 class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
+    def make_watcher(
+        self,
+        *,
+        frames=None,
+        window=None,
+        observe=None,
+        is_busy=None,
+        on_observation=None,
+        capture_thumb=None,
+        poll=None,
+    ):
+        model_control.set_screen_awareness_enabled(True)
+        frames = frames if frames is not None else [_base_frame()]
+        window = window or ForegroundWindow("code.exe", "Project")
+        return ScreenAwarenessWatcher(
+            capture=Mock(return_value=b"jpeg bytes"),
+            observe=observe or Mock(return_value="A suspicious number of tabs."),
+            on_observation=on_observation or Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=poll or (lambda: window),
+            is_busy=is_busy,
+            capture_thumb=capture_thumb or (lambda: frames[0]),
+        )
+
     def test_disabled_awareness_never_captures_or_reads_foreground(self):
+        model_control.set_screen_awareness_enabled(False)
         poll = Mock()
         capture = Mock(return_value=b"image")
         watcher = ScreenAwarenessWatcher(
@@ -335,30 +378,172 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
         on_error.assert_called_once_with(str(error))
         capture.assert_called_once_with()
 
-    def test_screenshot_and_comment_cooldowns_are_independent(self):
-        model_control.set_screen_awareness_enabled(True)
+    def test_diff_threshold_and_bottom_center_mask(self):
+        base = _base_frame()
+        small = _frame_with_rect((0, 0, 8, 8))
+        big = _frame_with_rect((0, 0, 80, 45))
+        masked = _frame_with_rect((45, 55, 115, 90))
+
+        self.assertLess(compute_frame_diff(base, small), DIFF_THRESHOLD)
+        self.assertGreater(compute_frame_diff(base, big), DIFF_THRESHOLD)
+        self.assertEqual(compute_frame_diff(base, masked), 0.0)
+        self.assertEqual(to_thumbnail(base).size, (160, 90))
+
+    def test_debounce_waits_for_three_stable_seconds_after_diff(self):
+        frames = [_base_frame()]
+        observe = Mock(return_value="Looks like a new page.")
+        on_observation = Mock()
+        watcher = self.make_watcher(
+            frames=frames,
+            observe=observe,
+            on_observation=on_observation,
+            capture_thumb=lambda: frames[0],
+        )
+        window = ForegroundWindow("code.exe", "Project")
+
+        watcher._tick(0.0, window)
+        frames[0] = _frame_with_rect((0, 0, 100, 80))
+        watcher._tick(2.0, window)
+        watcher._tick(4.0, window)
+        self.assertEqual(observe.call_count, 0)
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._tick(6.0, window)
+        self.assertEqual(observe.call_count, 1)
+        self.assertEqual(on_observation.call_count, 1)
+        self.assertTrue(any("SCREEN_PEEK_TRIGGER reason=diff" in line for line in captured.output))
+
+    def test_window_title_change_triggers_even_without_visual_diff(self):
+        frames = [_base_frame()]
+        observe = Mock(return_value="A different window.")
+        on_observation = Mock()
+        watcher = self.make_watcher(
+            frames=frames,
+            observe=observe,
+            on_observation=on_observation,
+            capture_thumb=lambda: frames[0],
+        )
+        first = ForegroundWindow("code.exe", "Project A")
+        second = ForegroundWindow("code.exe", "Project B")
+
+        watcher._tick(0.0, first)
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._tick(2.0, second)
+        self.assertEqual(observe.call_count, 1)
+        self.assertEqual(on_observation.call_count, 1)
+        self.assertTrue(any("SCREEN_PEEK_TRIGGER reason=window" in line for line in captured.output))
+
+    def test_randomized_cooldown_skips_proactive_peeks(self):
         capture = Mock(return_value=b"jpeg bytes")
         observe = Mock(return_value="A suspicious number of tabs.")
         on_observation = Mock()
+        window = ForegroundWindow("browser.exe", "Browser")
         watcher = ScreenAwarenessWatcher(
             capture=capture,
             observe=observe,
             on_observation=on_observation,
             on_idle_nag=Mock(),
             on_error=Mock(),
-            poll=Mock(return_value=ForegroundWindow("browser.exe", "Browser")),
+            poll=Mock(return_value=window),
         )
-        now = time.monotonic()
+        model_control.set_screen_awareness_enabled(True)
+
+        with patch("screen_awareness.random.uniform", return_value=60.0) as random_delay:
+            watcher._handle_change(window, 1000.0)
+            with self.assertLogs("screen_awareness", level="INFO") as captured:
+                watcher._trigger_peek("window", window, 1030.0)
+            watcher._trigger_peek("window", window, 1061.0)
+
+        random_delay.assert_called_with(45.0, 90.0)
+        self.assertEqual(capture.call_count, 2)
+        self.assertEqual(observe.call_count, 2)
+        self.assertEqual(on_observation.call_count, 2)
+        self.assertTrue(any("SCREEN_PEEK_SKIP reason=cooldown" in line for line in captured.output))
+
+    def test_busy_gates_peek_and_keeps_only_one_pending_peek(self):
+        busy = [True]
+        observe = Mock(return_value="A suspicious number of tabs.")
+        on_observation = Mock()
+        watcher = self.make_watcher(
+            observe=observe,
+            on_observation=on_observation,
+            is_busy=lambda: busy[0],
+        )
         window = ForegroundWindow("browser.exe", "Browser")
 
-        watcher._handle_change(window, now)
-        watcher._handle_change(window, now + 59)
-        watcher._handle_change(window, now + 61)
-        watcher._handle_change(window, now + 181)
+        watcher._tick(0.0, window)
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._handle_change(window, 10.0)
+            watcher._handle_change(window, 11.0)
+        self.assertIsNotNone(watcher._pending_peek)
+        self.assertEqual(observe.call_count, 0)
+        self.assertTrue(any("SCREEN_PEEK_SKIP reason=busy" in line for line in captured.output))
 
-        self.assertEqual(capture.call_count, 3)
-        self.assertEqual(observe.call_count, 3)
-        self.assertEqual(on_observation.call_count, 2)
+        busy[0] = False
+        watcher._tick(12.0, window)
+        self.assertIsNone(watcher._pending_peek)
+        self.assertEqual(observe.call_count, 1)
+        self.assertEqual(on_observation.call_count, 1)
+
+    def test_pending_peek_is_dropped_after_thirty_seconds(self):
+        busy = [True]
+        observe = Mock(return_value="A suspicious number of tabs.")
+        watcher = self.make_watcher(observe=observe, is_busy=lambda: busy[0])
+        window = ForegroundWindow("browser.exe", "Browser")
+
+        watcher._tick(0.0, window)
+        watcher._handle_change(window, 10.0)
+        self.assertIsNotNone(watcher._pending_peek)
+        busy[0] = False
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._tick(41.0, window)
+        self.assertIsNone(watcher._pending_peek)
+        self.assertEqual(observe.call_count, 0)
+        self.assertTrue(any("SCREEN_PEEK_DROP reason=stale" in line for line in captured.output))
+
+    def test_fullscreen_is_silent_and_logs_skip(self):
+        thumb_capture = Mock(side_effect=AssertionError("thumbnail should not be grabbed"))
+        observe = Mock(return_value="Should not happen.")
+        on_observation = Mock()
+        window = ForegroundWindow("game.exe", "Game", fullscreen=True)
+        watcher = self.make_watcher(
+            window=window,
+            observe=observe,
+            on_observation=on_observation,
+            capture_thumb=thumb_capture,
+        )
+
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._tick(0.0, window)
+            watcher._tick(2.0, window)
+
+        observe.assert_not_called()
+        on_observation.assert_not_called()
+        thumb_capture.assert_not_called()
+        self.assertEqual(
+            sum("SCREEN_PEEK_SKIP reason=fullscreen" in line for line in captured.output), 1
+        )
+
+    def test_assistant_busy_gate_covers_user_speech_tts_and_review(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance._shutdown = Mock()
+        instance._shutdown.is_set.return_value = False
+        instance.listener = Mock(is_user_speaking=False, is_speaking_muted=False)
+        instance.tts = Mock(is_speaking=False, _playing=False, _xtts_busy=0)
+        instance.hud = Mock(is_transcript_review_open=False)
+        instance.hud._review_generation = None
+        instance.hud._review_pending = None
+        self.assertFalse(instance._is_screen_peek_busy())
+
+        instance.listener.is_user_speaking = True
+        self.assertTrue(instance._is_screen_peek_busy())
+        instance.listener.is_user_speaking = False
+
+        instance.listener.is_speaking_muted = True
+        self.assertTrue(instance._is_screen_peek_busy())
+        instance.listener.is_speaking_muted = False
+
+        instance.hud.is_transcript_review_open = True
+        self.assertTrue(instance._is_screen_peek_busy())
 
 
 if __name__ == "__main__":

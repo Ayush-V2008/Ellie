@@ -211,6 +211,20 @@ class AudioListener:
     def is_paused(self) -> bool:
         return self._pause_event.is_set()
 
+    @property
+    def is_recording(self) -> bool:
+        return bool(self._recording)
+
+    @property
+    def is_user_speaking(self) -> bool:
+        """True while recording/verifying the user's voice."""
+        return bool(self._recording or self._verify_waiting)
+
+    @property
+    def is_speaking_muted(self) -> bool:
+        """True while Ellie is speaking with the wake detector muted."""
+        return self._speaking_muted.is_set()
+
     def start_followup(self, generation: int, duration_seconds: float | None = None) -> None:
         """Enter follow-up listening mode for ``duration_seconds`` (no wake word needed)."""
         duration = float(config.FOLLOWUP_SECONDS if duration_seconds is None else duration_seconds)
