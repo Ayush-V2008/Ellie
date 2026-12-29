@@ -47,7 +47,8 @@ from screen_awareness import (
 )
 from restart_handoff import is_self_restart_request
 from speech_to_text import SpeechToText, SpeechToTextError
-from tts import TTSPlayer, TTSError
+from tts import TTSError
+from prosody import ProsodyTTSPlayer
 from wake_aliases import parse_wake_alias
 
 log = logging.getLogger(__name__)
@@ -261,7 +262,7 @@ class EllieAssistant:
         self._on_restart_requested = on_restart_requested
         self._on_ready = on_ready
         self._on_startup_failed = on_startup_failed
-        self.tts = TTSPlayer()
+        self.tts = ProsodyTTSPlayer()
         self.tts.set_error_listener(self._on_tts_engine_error)
         self.stt = SpeechToText()
         self._verify_backend = str(getattr(config, "WAKE_VERIFY_BACKEND", "whisper")).strip().lower()
