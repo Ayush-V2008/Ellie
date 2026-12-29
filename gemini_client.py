@@ -19,6 +19,7 @@ import urllib.parse
 from collections import deque
 from typing import Any
 
+import capabilities
 import config
 import mood_art
 from memory_manager import UserMemory
@@ -208,6 +209,7 @@ class GeminiChat:
     def _system_instruction(self) -> str:
         system_parts = [
             config.SYSTEM_PROMPT,
+            capabilities.prompt_section(),
             _local_context_line(),
             mood_art.current_art_context_line(),
         ]
@@ -457,6 +459,7 @@ class GeminiChat:
 
         system_parts = [
             config.SYSTEM_PROMPT,
+            capabilities.prompt_section(),
             "You are looking at a screenshot of Ayush's screen right now. Answer his question concisely (1-2 short spoken sentences). If it shows an error or code issue, briefly explain the fix.",
             _local_context_line(),
             mood_art.current_art_context_line(),

@@ -8,6 +8,7 @@ import re
 import urllib.error
 import urllib.request
 
+import capabilities
 import config
 import mood_art
 from gemini_client import _clean_reply, _load_memory_text, _local_context_line
@@ -58,6 +59,7 @@ class OllamaChat:
     def _system_prompt(self) -> str:
         parts = [
             config.SYSTEM_PROMPT,
+            capabilities.prompt_section(),
             _local_context_line(),
             mood_art.current_art_context_line(),
         ]
