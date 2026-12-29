@@ -146,6 +146,7 @@ Anything else goes to Gemini. If a local command matches but the app can’t be 
 |---|---|
 | `ellie.py` | Entry point: console/DPI setup, HUD on the Tk main thread, signal handling, clean shutdown |
 | `config.py` | Central configuration: key loading from `.env`, model names, persona prompt, wake-word tuning, audio/recording/TTS/HUD settings |
+| `config.json` | Local app settings, including the popup's saved primary-work-area anchor (`popup_anchor_x` / `popup_anchor_y`) |
 | `assistant.py` | `EllieAssistant` orchestrator: startup, event loop, generation tokens (interrupt handling), local-command-first routing, Gemini errors, TTS |
 | `audio.py` | Microphone listener thread: openWakeWord, F9 polling (Win32 `GetAsyncKeyState`), silence-based recording, generation handoff |
 | `wake_word.py` | `WakeWordDetector` around openWakeWord ONNX: loads `wakewords/hey_ellie_v0.1.onnx` + shared feature models, threshold/streak/debounce logic, silence-safe reset |
@@ -153,7 +154,8 @@ Anything else goes to Gemini. If a local command matches but the app can’t be 
 | `gemini_client.py` | Gemini chat client with rolling history, key sanitisation in every error, clear exception types |
 | `local_commands.py` | Offline command matcher + Start Menu `.lnk` scanner, app resolver, volume, screenshot, search, open/close |
 | `tts.py` | edge-tts synthesis (English voice only), pygame playback, epoch-based interruption |
-| `hud.py` | Dark always-on-top Tkinter HUD (status, transcript, reply) |
+| `hud.py` | Python state bridge for the native always-on-top WPF popup |
+| `EllieGUI/` | WPF control panel and popup renderer, including the draggable placement overlay |
 | `wakewords/hey_ellie_v0.1.onnx` | Custom-trained wake-word classifier for “Hey Ellie” |
 | `models/openwakeword/` | Shared openWakeWord mel-spectrogram + speech-embedding ONNX models |
 | `requirements.txt` | Pinned Python dependencies |

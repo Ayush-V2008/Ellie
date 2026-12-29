@@ -6,12 +6,38 @@ Secrets (GEMINI_API_KEY) live in .env, never in this file.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
+SETTINGS_PATH = BASE_DIR / "config.json"
+
+
+def load_popup_anchor() -> tuple[float, float] | None:
+    """Return a valid relative popup anchor, or None to use the default."""
+    try:
+        settings = json.loads(SETTINGS_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+    x = settings.get("popup_anchor_x")
+    y = settings.get("popup_anchor_y")
+    if isinstance(x, bool) or isinstance(y, bool):
+        return None
+    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        return None
+    try:
+        x, y = float(x), float(y)
+    except OverflowError:
+        return None
+    if not math.isfinite(x) or not math.isfinite(y) or not 0.0 <= x <= 1.0 or not 0.0 <= y <= 1.0:
+        return None
+    return x, y
 
 
 def _read_dotenv_key(path: Path) -> str:

@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private const int ToggleListeningCommand = 1001;
     private const int QuitBackendCommand = 1003;
     private const int FocusHudCommand = 1004;
+    private const int ReloadPopupPositionCommand = 1005;
     private const double BackendStartupTimeoutSeconds = 90;
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
@@ -347,6 +348,24 @@ public partial class MainWindow : Window
     {
         var help = new CommandHelpWindow { Owner = this };
         help.ShowDialog();
+    }
+
+    private void Placement_Click(object sender, RoutedEventArgs e)
+    {
+        var placement = new PlacementWindow(
+            IOPath.Combine(_repositoryRoot, "config.json"),
+            ReloadPopupPosition)
+        {
+            Owner = this
+        };
+        placement.ShowDialog();
+    }
+
+    private static void ReloadPopupPosition()
+    {
+        var trayWindow = FindTrayWindow();
+        if (trayWindow != IntPtr.Zero)
+            PostMessageW(trayWindow, WmCommand, (IntPtr)ReloadPopupPositionCommand, IntPtr.Zero);
     }
 
     private void Logo_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
