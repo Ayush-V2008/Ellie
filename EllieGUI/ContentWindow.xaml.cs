@@ -15,11 +15,15 @@ public partial class ContentWindow : Window
     private const double OrbWindowSize = 92;
     private const double OrbGap = 10;
     private const double AutoCloseIdleSeconds = 25.0;
+    private const int DefaultAnimationIntervalMs = 650;
     private static readonly Brush PinnedForeground = new SolidColorBrush(Color.FromRgb(61, 220, 151));
     private static readonly Brush UnpinnedForeground = new SolidColorBrush(Color.FromRgb(170, 184, 193));
     private static readonly Brush PinnedBackground = new SolidColorBrush(Color.FromArgb(40, 61, 220, 151));
 
     private readonly DispatcherTimer _autoCloseTimer;
+    private readonly DispatcherTimer _animationTimer;
+    private IReadOnlyList<string> _animationFrames = Array.Empty<string>();
+    private int _animationFrameIndex;
     private double _orbLeft;
     private double _orbTop;
     private Rect _workArea;
@@ -39,6 +43,11 @@ public partial class ContentWindow : Window
             Interval = TimeSpan.FromSeconds(AutoCloseIdleSeconds)
         };
         _autoCloseTimer.Tick += AutoCloseTimer_Tick;
+        _animationTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(DefaultAnimationIntervalMs)
+        };
+        _animationTimer.Tick += AnimationTimer_Tick;
         SourceInitialized += (_, _) => SetNoActivateStyle();
     }
 
@@ -57,7 +66,7 @@ public partial class ContentWindow : Window
         PositionWindow();
     }
 
-    public void ShowText(string text)
+    public void ShowText(string text, IReadOnlyList<string>? frames = null, int intervalMs = 0)
     {
         // Pinned content is never replaced by newer art.
         if (_isPinned)
@@ -68,6 +77,7 @@ public partial class ContentWindow : Window
         ContentText.Visibility = Visibility.Visible;
         ContentScroll.ScrollToTop();
         ShowWithoutActivation();
+        StartAnimation(frames, intervalMs);
         RestartAutoCloseTimer();
         Shown?.Invoke();
     }
@@ -89,6 +99,7 @@ public partial class ContentWindow : Window
             image.EndInit();
             image.Freeze();
 
+            StopAnimation();
             ContentText.Text = "";
             ContentText.Visibility = Visibility.Collapsed;
             ContentImage.Source = image;
@@ -107,6 +118,7 @@ public partial class ContentWindow : Window
 
     public void HideContent()
     {
+        StopAnimation();
         _autoCloseTimer.Stop();
         Hide();
     }
@@ -121,6 +133,7 @@ public partial class ContentWindow : Window
 
     public void ClearContent()
     {
+        StopAnimation();
         _autoCloseTimer.Stop();
         var wasPinned = _isPinned;
         _isPinned = false;
@@ -140,6 +153,8 @@ public partial class ContentWindow : Window
         if (_isPinned == pinned)
             return;
         _isPinned = pinned;
+        // Pin changes freeze the animation; new content restarts it later.
+        StopAnimation();
         UpdatePinVisual();
         if (_isPinned)
             _autoCloseTimer.Stop();
@@ -165,6 +180,36 @@ public partial class ContentWindow : Window
             return;
         ClearContent();
         AutoClosed?.Invoke();
+    }
+
+    private void StartAnimation(IReadOnlyList<string>? frames, int intervalMs)
+    {
+        StopAnimation();
+        if (frames is null || frames.Count < 2)
+            return;
+        _animationFrames = frames;
+        _animationFrameIndex = 0;
+        _animationTimer.Interval = TimeSpan.FromMilliseconds(
+            intervalMs > 0 ? intervalMs : DefaultAnimationIntervalMs);
+        _animationTimer.Start();
+    }
+
+    private void StopAnimation()
+    {
+        _animationTimer.Stop();
+        _animationFrames = Array.Empty<string>();
+        _animationFrameIndex = 0;
+    }
+
+    private void AnimationTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_isPinned || !IsVisible || _animationFrames.Count < 2)
+        {
+            StopAnimation();
+            return;
+        }
+        _animationFrameIndex = (_animationFrameIndex + 1) % _animationFrames.Count;
+        ContentText.Text = _animationFrames[_animationFrameIndex];
     }
 
     private void UpdatePinVisual()

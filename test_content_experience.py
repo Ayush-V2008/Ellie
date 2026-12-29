@@ -52,7 +52,12 @@ class MoodContextAndPraiseTests(unittest.TestCase):
         instance = object.__new__(assistant.EllieAssistant)
         instance.hud = Mock()
         instance._show_mood_art("I fixed the bug", "I'm proud of you.")
-        instance.hud.show_content_text.assert_called_once_with(mood_art.MOOD_ART["proud"])
+        args, kwargs = instance.hud.show_content_text.call_args
+        art = args[0]
+        self.assertIn(art, mood_art.MOOD_VARIANTS["proud"])
+        self.assertEqual(kwargs["frames"][0], art)
+        self.assertEqual(kwargs["frames"][1:], mood_art.animation_frames_for_mood("proud"))
+        self.assertEqual(kwargs["interval_ms"], mood_art.ANIMATION_INTERVAL_MS)
         self.assertIn("Current mood: proud", mood_art.current_art_context_line())
 
     def test_praise_closes_art_locally_with_proud_line(self):
@@ -172,7 +177,10 @@ class LocalContentCommandTests(unittest.TestCase):
         message, ok = instance._local_draw_art("I feel exhausted")
         self.assertTrue(ok)
         self.assertTrue(message)
-        instance.hud.show_content_text.assert_called_once_with(mood_art.MOOD_ART["sleepy"])
+        instance.hud.show_content_text.assert_called_once()
+        args, kwargs = instance.hud.show_content_text.call_args
+        self.assertIn(args[0], mood_art.MOOD_VARIANTS["sleepy"])
+        self.assertEqual(kwargs["frames"][1:], mood_art.animation_frames_for_mood("sleepy"))
         self.assertTrue(instance._art_visible)
         message, ok = instance._local_close_content()
         self.assertTrue(ok)

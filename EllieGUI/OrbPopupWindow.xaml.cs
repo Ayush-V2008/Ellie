@@ -227,7 +227,10 @@ public partial class OrbPopupWindow : Window
             // {"type":"content_image","path":"..."}, {"type":"content_hide"},
             // {"type":"content_clear"}.
             case "content_text":
-                _contentWindow.ShowText(ReadString(root, "text"));
+                _contentWindow.ShowText(
+                    ReadString(root, "text"),
+                    ReadStringArray(root, "frames"),
+                    (int)ReadInt64(root, "interval_ms"));
                 break;
             case "content_image":
                 _contentWindow.ShowImage(ReadString(root, "path"));
@@ -1384,4 +1387,17 @@ public partial class OrbPopupWindow : Window
         root.TryGetProperty(key, out var value) && value.TryGetInt64(out var result)
             ? result
             : 0;
+
+    private static IReadOnlyList<string> ReadStringArray(JsonElement root, string key)
+    {
+        if (!root.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.Array)
+            return Array.Empty<string>();
+        var items = new List<string>();
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+                items.Add(item.GetString() ?? "");
+        }
+        return items;
+    }
 }

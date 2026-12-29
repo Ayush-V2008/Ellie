@@ -163,7 +163,12 @@ After a conversational reply, Ellie shows a small ASCII portrait in the content
 window above her orb. The portrait follows the exchange: supportive when you're
 having a rough time, proud after a win, sleepy when you're tired or it's late,
 and playfully annoyed around procrastination; ordinary chat gets her playful
-default. This is a local text-based cue and does not add another model request.
+default. Portraits come from `ascii_library.py`: each mood picks a random
+variant (never repeating the same one twice in a row), and the content window
+cycles a matching blink/wave/sleep/sparkle animation loop until it closes or
+is pinned. If the library cannot be imported, Ellie falls back to her original
+hand-written portraits. This is a local text-based cue and does not add another
+model request.
 The content window auto-sizes to its art, and you can pin a portrait with **PIN**
 so it is never replaced or auto-closed; click **×** to close it manually.
 Unpinned art closes itself after 25 seconds idle, or as soon as you praise it

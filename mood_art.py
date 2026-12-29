@@ -2,16 +2,97 @@
 
 from __future__ import annotations
 
+import random
 import re
+import threading
 from datetime import datetime
 
-MOOD_ART = {
+# Original hand-written portraits, kept as a fallback if the library cannot load.
+_FALLBACK_MOOD_ART = {
     "playful": " /\\_/\\\n( o.o )\n > ^ <",
     "proud": " \\(^_^)/\n  /| |\\\n   / \\",
     "caring": "  .-.\n(o o)\n |=|\n __|__",
     "sleepy": " .-.__\n( -.- ) z\n /   \\",
     "annoyed": " .-.\n( -_- )\n /|__|\\\n  /  \\",
 }
+
+# Which animation loop plays for each mood (animations come from ascii_library).
+_ANIMATION_FOR_MOOD = {
+    "playful": "blink",
+    "proud": "sparkle",
+    "caring": "wave",
+    "sleepy": "sleep",
+    "annoyed": "blink",
+}
+ANIMATION_INTERVAL_MS = 650
+
+try:
+    import ascii_library as _library
+
+    _LIBRARY_VARIANTS = {
+        str(mood): [str(frame) for frame in frames if str(frame)]
+        for mood, frames in _library.MOOD_ART.items()
+        if frames
+    }
+    _LIBRARY_ANIMATIONS = {
+        str(name): [str(frame) for frame in frames if str(frame)]
+        for name, frames in _library.ANIMATIONS.items()
+        if frames
+    }
+except Exception:  # noqa: BLE001 - library is optional; fall back to old art
+    _LIBRARY_VARIANTS = {}
+    _LIBRARY_ANIMATIONS = {}
+
+# Per-mood variant pools (fallback moods get a single variant).
+MOOD_VARIANTS = {mood: [art] for mood, art in _FALLBACK_MOOD_ART.items()}
+for _mood, _variants in _LIBRARY_VARIANTS.items():
+    if _variants:
+        MOOD_VARIANTS[_mood] = list(_variants)
+
+ANIMATIONS = dict(_LIBRARY_ANIMATIONS)
+
+# Default/first portrait per mood; kept as a string for prompt/context callers.
+MOOD_ART = {mood: variants[0] for mood, variants in MOOD_VARIANTS.items()}
+
+_variant_lock = threading.Lock()
+_last_variant_index: dict[str, int] = {}
+
+
+def pick_mood_art(mood: str) -> str:
+    """Pick a random portrait variant for the mood, never repeating immediately."""
+    variants = MOOD_VARIANTS.get(mood) or MOOD_VARIANTS.get("playful") or list(MOOD_ART.values())
+    if not variants:
+        return ""
+    if len(variants) == 1:
+        return variants[0]
+    with _variant_lock:
+        last = _last_variant_index.get(mood, -1)
+        choices = [index for index in range(len(variants)) if index != last]
+        index = random.choice(choices)
+        _last_variant_index[mood] = index
+    return variants[index]
+
+
+def animation_name_for_mood(mood: str) -> str | None:
+    """Return the animation loop name associated with a mood, if available."""
+    name = _ANIMATION_FOR_MOOD.get(mood)
+    if name and name in ANIMATIONS:
+        return name
+    return None
+
+
+def animation_frames_for_mood(mood: str) -> list[str]:
+    """Return the animation frames for a mood (empty when library is unavailable)."""
+    name = animation_name_for_mood(mood)
+    return list(ANIMATIONS[name]) if name else []
+
+
+def display_frames_for_mood(mood: str, art: str) -> list[str]:
+    """Frames the content window cycles: chosen portrait plus its mood animation."""
+    animation = animation_frames_for_mood(mood)
+    if not animation:
+        return []
+    return [art, *animation]
 
 _CARE_RE = re.compile(
     r"\b(?:sad|stressed|overwhelmed|anxious|lonely|hurt|worried|scared|rough day|"
@@ -53,8 +134,8 @@ def classify_mood(user_text: str, reply: str, *, now: datetime | None = None) ->
 
 
 def mood_art_for(user_text: str, reply: str, *, now: datetime | None = None) -> str:
-    """Return the ASCII portrait for the exchange's detected mood."""
-    return MOOD_ART[classify_mood(user_text, reply, now=now)]
+    """Return a random ASCII portrait variant for the exchange's detected mood."""
+    return pick_mood_art(classify_mood(user_text, reply, now=now))
 
 
 # ---------------------------------------------------------------------------

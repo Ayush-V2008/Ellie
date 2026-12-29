@@ -36,7 +36,7 @@ from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
 import mood_art
-from mood_art import MOOD_ART, classify_mood, is_praise_for_art, mood_art_for
+from mood_art import classify_mood, is_praise_for_art
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from screen_awareness import (
     ForegroundWindow,
@@ -778,21 +778,27 @@ class EllieAssistant:
         if getattr(self, "_art_pinned", False):
             return
         mood = classify_mood(user_text, reply)
-        art = MOOD_ART[mood]
+        art = mood_art.pick_mood_art(mood)
+        frames = mood_art.display_frames_for_mood(mood, art)
         self._art_visible = True
         mood_art.set_current_art(mood, art, visible=True)
         log.info("ART_SHOW mood=%s source=reply", mood)
-        self.hud.show_content_text(art)
+        self.hud.show_content_text(
+            art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
+        )
 
     def _local_draw_art(self, text: str) -> tuple[str, bool]:
         if getattr(self, "_art_pinned", False):
             return "Your picture is pinned, so I left it up.", True
         mood = classify_mood(text, "")
-        art = MOOD_ART[mood]
+        art = mood_art.pick_mood_art(mood)
+        frames = mood_art.display_frames_for_mood(mood, art)
         self._art_visible = True
         mood_art.set_current_art(mood, art, visible=True)
         log.info("ART_SHOW mood=%s source=draw", mood)
-        self.hud.show_content_text(art)
+        self.hud.show_content_text(
+            art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
+        )
         return "There, drew you a fresh one. Don't stare too long.", True
 
     def _local_close_content(self) -> tuple[str, bool]:

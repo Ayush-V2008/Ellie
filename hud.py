@@ -271,8 +271,17 @@ class HUD:
     def clear_followup_countdown(self) -> None:
         self._queue.put(("countdown_clear", 0.0, ""))
 
-    def show_content_text(self, text: str) -> None:
-        self._queue.put(("content_text", str(text), ""))
+    def show_content_text(
+        self,
+        text: str,
+        *,
+        frames: list[str] | None = None,
+        interval_ms: int | None = None,
+    ) -> None:
+        clean_frames = [str(frame) for frame in (frames or []) if str(frame)]
+        self._queue.put(
+            ("content_text", str(text), (clean_frames, interval_ms or 0))
+        )
 
     def show_content_image(self, path: str) -> None:
         self._queue.put(("content_image", str(path), ""))
@@ -380,7 +389,13 @@ class HUD:
                     self._countdown_detail = ""
                     self._send_renderer({"type": "countdown_clear"})
                 elif kind == "content_text":
-                    self._send_renderer({"type": "content_text", "text": value})
+                    payload = {"type": "content_text", "text": value}
+                    frames, interval_ms = extra or ([], 0)
+                    if frames:
+                        payload["frames"] = frames
+                    if interval_ms:
+                        payload["interval_ms"] = int(interval_ms)
+                    self._send_renderer(payload)
                 elif kind == "content_image":
                     self._send_renderer({"type": "content_image", "path": value})
                 elif kind == "content_hide":
