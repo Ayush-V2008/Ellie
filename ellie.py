@@ -427,6 +427,7 @@ def main() -> int:
 
     hud.set_typed_command_handler(assistant.submit_typed_command)
     hud.set_transcript_review_cancel_handler(assistant.cancel_transcript_review)
+    hud.set_content_state_handler(assistant.handle_content_state_event)
 
     tray = TrayController(
         icon_active=base_dir / "assets" / "ellie.ico",

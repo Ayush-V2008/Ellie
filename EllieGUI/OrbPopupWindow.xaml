@@ -6,7 +6,8 @@
         WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
         ShowActivated="False" Topmost="True" AllowsTransparency="True"
         Background="Transparent" WindowStartupLocation="Manual">
-  <Canvas x:Name="LayoutRoot" Background="Transparent"
+  <Grid>
+  <Canvas x:Name="LayoutRoot" Width="92" Height="92" Background="Transparent"
           MouseEnter="LayoutRoot_MouseEnter" MouseLeave="LayoutRoot_MouseLeave">
 
     <Canvas x:Name="OrbSurface" Width="92" Height="92"
@@ -109,11 +110,17 @@
                IsHitTestVisible="False"/>
     </Canvas>
 
-    <Border x:Name="TextPanel" Grid.Column="2" Width="360" MaxWidth="360" MaxHeight="320"
+  </Canvas>
+
+  <Popup x:Name="PanelPopup" AllowsTransparency="True" StaysOpen="True"
+         Placement="Custom" PopupAnimation="None" Focusable="False">
+    <Border x:Name="TextPanel" Width="340" MaxWidth="340" MaxHeight="300"
             Padding="14,12" CornerRadius="15" BorderThickness="1"
             Background="#EB080D13" BorderBrush="#403F5968"
             VerticalAlignment="Bottom" HorizontalAlignment="Left"
-            Visibility="Collapsed" Opacity="0" IsHitTestVisible="True">
+            Visibility="Collapsed" Opacity="0" IsHitTestVisible="True"
+            MouseEnter="Panel_MouseEnter" MouseLeave="Panel_MouseLeave"
+            MouseLeftButtonDown="PanelTranscript_MouseLeftButtonDown">
       <Border.Effect>
         <DropShadowEffect Color="#E6000000" BlurRadius="22" ShadowDepth="4" Opacity="0.56"/>
       </Border.Effect>
@@ -183,7 +190,9 @@
                          VerticalAlignment="Top"/>
               <TextBlock x:Name="PanelTranscript" Grid.Column="1" Text=""
                          Visibility="Collapsed" FontFamily="Segoe UI" FontSize="12"
-                         Foreground="#F1F5F7" TextWrapping="Wrap"/>
+                         Foreground="#F1F5F7" TextWrapping="Wrap"
+                         Background="Transparent" Cursor="IBeam"
+                         MouseLeftButtonDown="PanelTranscript_MouseLeftButtonDown"/>
               <TextBox x:Name="CommandInput" Grid.Column="1" Visibility="Collapsed"
                        AutomationProperties.Name="Ellie command input"
                        FontFamily="Segoe UI" FontSize="12" Foreground="#F1F5F7"
@@ -191,7 +200,7 @@
                        CaretBrush="#F1F5F7" SelectionBrush="#8063D8FF"
                        FocusVisualStyle="{x:Null}" Height="20"
                        VerticalContentAlignment="Center" TextWrapping="NoWrap"
-                       ToolTip="Enter to send · Esc to hide · Up/Down for history"
+                       ToolTip="Enter to send | Esc to hide | Up/Down for history"
                        PreviewKeyDown="CommandInput_PreviewKeyDown"
                        GotKeyboardFocus="CommandInput_GotKeyboardFocus"
                        LostKeyboardFocus="CommandInput_LostKeyboardFocus"
@@ -209,5 +218,6 @@
                    Foreground="#AAB8C1" TextWrapping="Wrap"/>
       </Grid>
     </Border>
-  </Canvas>
+  </Popup>
+  </Grid>
 </Window>

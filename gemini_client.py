@@ -20,6 +20,7 @@ from collections import deque
 from typing import Any
 
 import config
+import mood_art
 from memory_manager import UserMemory
 from local_commands import guard_llm_action_reply
 
@@ -205,7 +206,11 @@ class GeminiChat:
         ]
 
     def _system_instruction(self) -> str:
-        system_parts = [config.SYSTEM_PROMPT, _local_context_line()]
+        system_parts = [
+            config.SYSTEM_PROMPT,
+            _local_context_line(),
+            mood_art.current_art_context_line(),
+        ]
         memory_text = _load_memory_text()
         if memory_text:
             system_parts.append(memory_text)
@@ -408,6 +413,7 @@ class GeminiChat:
             config.SYSTEM_PROMPT,
             "You are looking at a screenshot of Ayush's screen right now. Answer his question concisely (1-2 short spoken sentences). If it shows an error or code issue, briefly explain the fix.",
             _local_context_line(),
+            mood_art.current_art_context_line(),
         ]
         memory_text = _load_memory_text()
         if memory_text:
@@ -479,6 +485,7 @@ class GeminiChat:
                 config=types.GenerateContentConfig(
                     system_instruction=(
                         f"{config.SYSTEM_PROMPT}\n\n"
+                        f"{mood_art.current_art_context_line()}\n\n"
                         "Screen inspection is permitted only because the user enabled screen "
                         "awareness. Return only the requested observation or SKIP."
                     ),

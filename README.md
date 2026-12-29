@@ -164,7 +164,10 @@ window above her orb. The portrait follows the exchange: supportive when you're
 having a rough time, proud after a win, sleepy when you're tired or it's late,
 and playfully annoyed around procrastination; ordinary chat gets her playful
 default. This is a local text-based cue and does not add another model request.
-Talk naturally to Ellie to update it; click the content window's × to hide it.
+The content window auto-sizes to its art, and you can pin a portrait with **PIN**
+so it is never replaced or auto-closed; click **×** to close it manually.
+Unpinned art stays until you praise it ("nice", "cute", "good"), when Ellie
+closes it herself, or until you say "close your content window" / "draw something".
 To preview the five portraits live in the orb content window, run
 `.\.venv\Scripts\python.exe ellie.py --test-content-window` after building the
 WPF popup renderer. The demo cycles through moods, then shows the Ellie icon.

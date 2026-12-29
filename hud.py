@@ -136,6 +136,10 @@ class _WpfPopup:
                 generation = payload.get("generation")
                 if isinstance(generation, int):
                     self._on_event(("transcript_review_cancelled", generation))
+            elif event == "content_pin":
+                self._on_event(("content_pin", bool(payload.get("pinned"))))
+            elif event == "content_closed":
+                self._on_event(("content_closed", ""))
         self._on_event(("renderer_exit", self._process.poll()))
 
     def _read_errors(self) -> None:
@@ -159,6 +163,7 @@ class HUD:
         self._hide_on_close = hide_on_close
         self._on_typed_command: Callable[[str], None] | None = None
         self._on_transcript_review_cancel: Callable[[int], None] | None = None
+        self._on_content_state: Callable[[str, object], None] | None = None
         self._queue: "queue.Queue[tuple]" = queue.Queue()
         self._renderer_events: "queue.Queue[tuple]" = queue.Queue()
         self._closing = False
@@ -276,6 +281,9 @@ class HUD:
     def clear_content(self) -> None:
         self._queue.put(("content_clear", "", ""))
 
+    def dismiss_content(self) -> None:
+        self._queue.put(("content_dismiss", "", ""))
+
     def set_voice_hint(self, text: str) -> None:
         pass
 
@@ -295,6 +303,9 @@ class HUD:
 
     def set_transcript_review_cancel_handler(self, handler: Callable[[int], None]) -> None:
         self._on_transcript_review_cancel = handler
+
+    def set_content_state_handler(self, handler: Callable[[str, object], None]) -> None:
+        self._on_content_state = handler
 
     def review_transcript(
         self, text: str, generation: int, seconds: float = 2.0
@@ -374,6 +385,8 @@ class HUD:
                     self._send_renderer({"type": "content_hide"})
                 elif kind == "content_clear":
                     self._send_renderer({"type": "content_clear"})
+                elif kind == "content_dismiss":
+                    self._send_renderer({"type": "content_dismiss"})
         except queue.Empty:
             pass
 
@@ -406,6 +419,13 @@ class HUD:
                             self._on_transcript_review_cancel(value)
                         except Exception:
                             log.exception("Could not cancel Ellie transcript review.")
+                elif event in ("content_pin", "content_closed"):
+                    if self._on_content_state is None:
+                        continue
+                    try:
+                        self._on_content_state(event, value)
+                    except Exception:
+                        log.exception("Could not update content window state.")
         except queue.Empty:
             pass
 

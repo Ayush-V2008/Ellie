@@ -2,6 +2,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace EllieGUI;
@@ -10,14 +11,16 @@ public partial class ContentWindow : Window
 {
     private const int GwlExStyle = -20;
     private const long WsExNoActivate = 0x08000000;
-    private const double DefaultWidth = 380;
-    private const double DefaultHeight = 260;
     private const double OrbWindowSize = 92;
-    private const double OrbGap = 12;
+    private const double OrbGap = 10;
+    private static readonly Brush PinnedForeground = new SolidColorBrush(Color.FromRgb(61, 220, 151));
+    private static readonly Brush UnpinnedForeground = new SolidColorBrush(Color.FromRgb(170, 184, 193));
+    private static readonly Brush PinnedBackground = new SolidColorBrush(Color.FromArgb(40, 61, 220, 151));
 
     private double _orbLeft;
     private double _orbTop;
     private Rect _workArea;
+    private bool _isPinned;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -31,26 +34,24 @@ public partial class ContentWindow : Window
         SourceInitialized += (_, _) => SetNoActivateStyle();
     }
 
+    public bool IsPinned => _isPinned;
+
+    public event Action<bool>? PinChanged;
+    public event Action? ManualClosed;
+
     public void UpdateAnchor(double orbLeft, double orbTop, Rect workArea)
     {
         _orbLeft = orbLeft;
         _orbTop = orbTop;
         _workArea = workArea;
-        Width = Math.Min(DefaultWidth, Math.Max(1, workArea.Width));
-        Height = Math.Min(DefaultHeight, Math.Max(1, workArea.Height));
-
-        Left = Clamp(
-            orbLeft + (OrbWindowSize - Width) / 2,
-            workArea.Left,
-            workArea.Right - Width);
-        Top = Clamp(
-            orbTop - OrbGap - Height,
-            workArea.Top,
-            workArea.Bottom - Height);
+        PositionWindow();
     }
 
     public void ShowText(string text)
     {
+        // Pinned content is never replaced by newer art.
+        if (_isPinned)
+            return;
         ContentImage.Source = null;
         ContentImage.Visibility = Visibility.Collapsed;
         ContentText.Text = text;
@@ -61,6 +62,8 @@ public partial class ContentWindow : Window
 
     public void ShowImage(string path)
     {
+        if (_isPinned)
+            return;
         try
         {
             var fullPath = Path.GetFullPath(path);
@@ -93,22 +96,76 @@ public partial class ContentWindow : Window
         Hide();
     }
 
+    // Praise auto-close: unpinned art closes itself, pinned art stays put.
+    public void DismissIfUnpinned()
+    {
+        if (_isPinned)
+            return;
+        ClearContent();
+    }
+
     public void ClearContent()
     {
+        var wasPinned = _isPinned;
+        _isPinned = false;
+        UpdatePinVisual();
         ContentText.Text = "";
         ContentText.Visibility = Visibility.Collapsed;
         ContentImage.Source = null;
         ContentImage.Visibility = Visibility.Collapsed;
         ContentScroll.ScrollToTop();
         Hide();
+        if (wasPinned)
+            PinChanged?.Invoke(false);
+    }
+
+    private void SetPinned(bool pinned)
+    {
+        if (_isPinned == pinned)
+            return;
+        _isPinned = pinned;
+        UpdatePinVisual();
+        PinChanged?.Invoke(pinned);
+    }
+
+    private void UpdatePinVisual()
+    {
+        PinButton.Content = _isPinned ? "PINNED" : "PIN";
+        PinButton.Foreground = _isPinned ? PinnedForeground : UnpinnedForeground;
+        PinButton.Background = _isPinned ? PinnedBackground : Brushes.Transparent;
     }
 
     private void ShowWithoutActivation()
     {
-        UpdateAnchor(_orbLeft, _orbTop, _workArea);
+        UpdateLayout();
         if (!IsVisible)
             Show();
+        UpdateLayout();
+        PositionWindow();
         Topmost = true;
+    }
+
+    private void PositionWindow()
+    {
+        if (_workArea.Width <= 0 || _workArea.Height <= 0)
+            return;
+
+        UpdateLayout();
+        var width = ActualWidth > 1 ? ActualWidth : Math.Max(1, DesiredSize.Width);
+        var height = ActualHeight > 1 ? ActualHeight : Math.Max(1, DesiredSize.Height);
+        width = Math.Min(width, Math.Max(1, _workArea.Width));
+        height = Math.Min(height, Math.Max(1, _workArea.Height));
+
+        Left = Clamp(
+            _orbLeft + (OrbWindowSize - width) / 2,
+            _workArea.Left,
+            _workArea.Right - width);
+
+        var above = _orbTop - OrbGap - height;
+        var top = above >= _workArea.Top
+            ? above
+            : _orbTop + OrbWindowSize + OrbGap;
+        Top = Clamp(top, _workArea.Top, _workArea.Bottom - height);
     }
 
     private void SetNoActivateStyle()
@@ -123,9 +180,16 @@ public partial class ContentWindow : Window
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
 
+    private void PinButton_Click(object sender, RoutedEventArgs e)
+    {
+        SetPinned(!_isPinned);
+    }
+
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
-        HideContent();
+        // Manual close always dismisses and clears the pin.
+        ClearContent();
+        ManualClosed?.Invoke();
     }
 
     private static double Clamp(double value, double minimum, double maximum)

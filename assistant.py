@@ -35,7 +35,8 @@ from gemini_client import GeminiChat, GeminiError
 from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
-from mood_art import mood_art_for
+import mood_art
+from mood_art import MOOD_ART, classify_mood, is_praise_for_art, mood_art_for
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from screen_awareness import (
     ForegroundWindow,
@@ -109,7 +110,29 @@ _COMPLEX_QUESTION_RE = re.compile(
     r"\b(?:explain|why|solve|padhai|exam|code|coding|error)\w*", re.IGNORECASE
 )
 _VERIFY_HISTORY_LOCK = threading.Lock()
-_TRANSCRIPT_REVIEW_SECONDS = 2.0
+_TRANSCRIPT_REVIEW_SECONDS = 5.0
+_ART_PRAISE_REPLY = "Heh, I knew you'd like it. I've got good taste."
+_CLOSE_CONTENT_RE = re.compile(
+    r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
+    r"(?:close|hide|dismiss|clear|get\s+rid\s+of)\s+"
+    r"(?:(?:your|the|that|this)\s+)?"
+    r"(?:content\s+window|window\s+content|your\s+window|"
+    r"content|art|artwork|drawing|portrait|picture|sketch|doodle)|"
+    r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
+    r"(?:close|hide|dismiss)\s+(?:your|the|that|this)\s+"
+    r"(?:content\s+)?(?:window|art|artwork|drawing|portrait|picture|sketch|doodle)",
+    re.IGNORECASE,
+)
+_DRAW_RE = re.compile(
+    r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:draw|sketch|doodle)\b.*|"
+    r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
+    r"(?:show|show\s+me|show\s+us|let\s+me\s+see|display)\s+"
+    r"(?:(?:me|us)\s+)?(?:your|some|a|the)\s+"
+    r"(?:art|artwork|drawing|portrait|doodle|picture|sketch)",
+    re.IGNORECASE,
+)
 
 
 def _match_wake_verify_text(text: str) -> tuple[bool, str]:
@@ -252,6 +275,8 @@ class EllieAssistant:
         )
         self.command_handler: LocalCommandHandler | None = None
         self.listener: AudioListener | None = None
+        self._art_visible = False
+        self._art_pinned = False
 
         self._events: "queue.Queue[tuple]" = queue.Queue()
         self._gen_lock = threading.Lock()
@@ -747,6 +772,66 @@ class EllieAssistant:
             on_vram_released=getattr(tts, "release_vram", None),
         )
 
+    # ------------------------------------------------------------ content window
+    def _show_mood_art(self, user_text: str, reply: str) -> None:
+        # Pinned content is never replaced, even if a newer portrait is requested.
+        if getattr(self, "_art_pinned", False):
+            return
+        mood = classify_mood(user_text, reply)
+        art = MOOD_ART[mood]
+        self._art_visible = True
+        mood_art.set_current_art(mood, art, visible=True)
+        self.hud.show_content_text(art)
+
+    def _local_draw_art(self, text: str) -> tuple[str, bool]:
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up.", True
+        mood = classify_mood(text, "")
+        art = MOOD_ART[mood]
+        self._art_visible = True
+        mood_art.set_current_art(mood, art, visible=True)
+        self.hud.show_content_text(art)
+        return "There, drew you a fresh one. Don't stare too long.", True
+
+    def _local_close_content(self) -> tuple[str, bool]:
+        self._art_visible = False
+        self._art_pinned = False
+        mood_art.set_current_visible(False)
+        self.hud.clear_content()
+        return "Closed my content window.", True
+
+    def _maybe_handle_local_content_intent(self, text: str) -> str | None:
+        """Handle draw / close-content locally without calling a model."""
+        flat = " ".join((text or "").lower().split())
+        if _CLOSE_CONTENT_RE.fullmatch(flat):
+            reply, _ = self._local_close_content()
+            return reply
+        if _DRAW_RE.fullmatch(flat):
+            reply, _ = self._local_draw_art(text)
+            return reply
+        return None
+
+    def _maybe_handle_art_praise(self, text: str) -> str | None:
+        if not getattr(self, "_art_visible", False):
+            return None
+        if getattr(self, "_art_pinned", False):
+            return None
+        if not is_praise_for_art(text):
+            return None
+        self._art_visible = False
+        mood_art.set_current_visible(False)
+        self.hud.dismiss_content()
+        return _ART_PRAISE_REPLY
+
+    def handle_content_state_event(self, event: str, value: object) -> None:
+        """Keep Python's art state in sync with the WPF content window."""
+        if event == "content_pin":
+            self._art_pinned = bool(value)
+        elif event == "content_closed":
+            self._art_pinned = False
+            self._art_visible = False
+            mood_art.set_current_visible(False)
+
     def _startup(self) -> bool:
         self._sync_voice_hud()
         self.hud.set_status("Starting", "Starting up...")
@@ -968,7 +1053,7 @@ class EllieAssistant:
         if gen != self._current_gen() or self._shutdown.is_set():
             return
         self.hud.set_reply(reply)
-        self.hud.show_content_text(mood_art_for(prompt, reply))
+        self._show_mood_art(prompt, reply)
         print(f"Ellie (screen awareness): {reply}")
         self.hud.show("screen_awareness")
         self._speak_reply(reply, gen)
@@ -1305,6 +1390,16 @@ class EllieAssistant:
             self._speak_reply(memory_reply, gen)
             return
 
+        # ---- LOCAL ART PRAISE: Ellie closes her unpinned art proudly -------
+        praise_reply = self._maybe_handle_art_praise(text)
+        if praise_reply is not None:
+            if gen != self._current_gen() or self._shutdown.is_set():
+                return
+            self.hud.set_reply(praise_reply)
+            print(f"Ellie (art): {praise_reply}")
+            self._speak_reply(praise_reply, gen)
+            return
+
         # ---- DISMISS PHRASES: end follow-up immediately ----------------------
         if is_dismiss_phrase(text):
             log.info("FOLLOWUP_END (reason=dismiss, phrase=%r, generation=%s).", text, gen)
@@ -1424,6 +1519,16 @@ class EllieAssistant:
             self._speak_reply(reply, gen)
             return
 
+        # ---- LOCAL CONTENT WINDOW COMMANDS (draw / close) -------------------
+        content_reply = self._maybe_handle_local_content_intent(text)
+        if content_reply is not None:
+            if gen != self._current_gen() or self._shutdown.is_set():
+                return
+            self.hud.set_reply(content_reply)
+            print(f"Ellie (local): {content_reply}")
+            self._speak_reply(content_reply, gen)
+            return
+
         # ---- LOCAL COMMANDS FIRST (never calls Gemini) ----------------------
         if self.command_handler is None:
             try:
@@ -1540,7 +1645,7 @@ class EllieAssistant:
             self.hud.set_reply(f"Gemini error: {gemini_fallback_error}; using Qwen.\n\n{reply}")
         else:
             self.hud.set_reply(reply)
-        self.hud.show_content_text(mood_art_for(text, reply))
+        self._show_mood_art(text, reply)
         print(f"Ellie ({backend}): {reply}")
         self._speak_reply(reply, gen)
 

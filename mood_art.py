@@ -55,3 +55,65 @@ def classify_mood(user_text: str, reply: str, *, now: datetime | None = None) ->
 def mood_art_for(user_text: str, reply: str, *, now: datetime | None = None) -> str:
     """Return the ASCII portrait for the exchange's detected mood."""
     return MOOD_ART[classify_mood(user_text, reply, now=now)]
+
+
+# ---------------------------------------------------------------------------
+# Content-window state shared with the chat prompts (local only, no model call)
+# ---------------------------------------------------------------------------
+_current_mood = "playful"
+_current_art = MOOD_ART["playful"]
+_current_visible = False
+
+
+def set_current_art(mood: str, art: str, *, visible: bool = True) -> None:
+    """Record the latest portrait so chat context knows what Ellie drew."""
+    global _current_mood, _current_art, _current_visible
+    _current_mood = mood if mood in MOOD_ART else "playful"
+    _current_art = art or MOOD_ART[_current_mood]
+    _current_visible = bool(visible)
+
+
+def set_current_visible(visible: bool) -> None:
+    global _current_visible
+    _current_visible = bool(visible)
+
+
+def current_art_context_line() -> str:
+    """Describe the content window/mood for the system prompt of either brain."""
+    state = "visible" if _current_visible else "hidden"
+    return (
+        "Your content window sits above your orb and can show ASCII portraits. "
+        "You can draw through your local mood_art.py portraits; local code shows the "
+        "chosen portrait in your content window. You have access to that window, so "
+        "never say you have no hands or that you need a window to draw.\n"
+        f"Current mood: {_current_mood}. Current content window: {state}. "
+        f"Current portrait:\n{_current_art}"
+    )
+
+
+_PRAISE_RE = re.compile(r"\b(?:nice|cute|good)\b", re.IGNORECASE)
+_PRAISE_NEGATIVE_RE = re.compile(
+    r"\b(?:not\s+(?:nice|cute|good)|no\s+good|bad\s+(?:art|drawing|picture)|"
+    r"good\s+(?:morning|night|evening|afternoon|bye|luck)|sounds?\s+good|"
+    r"good\s+(?:idea|point|question|to\s+go)|i'?m\s+good|i\s+am\s+good|"
+    r"all\s+good|we'?re\s+good)\b",
+    re.IGNORECASE,
+)
+_DIRECT_PRAISE_RE = re.compile(
+    r"\b(?:so|very|really|super|too|looks?|that'?s|it'?s)\s+(?:nice|cute|good)\b|"
+    r"\b(?:good\s+job|nice\s+work|nice\s+art|good\s+art|nice\s+drawing|good\s+drawing|"
+    r"cute\s+art|cute\s+drawing)\b",
+    re.IGNORECASE,
+)
+
+
+def is_praise_for_art(text: str) -> bool:
+    """Local praise detector: nice/cute/good about the portrait, not greetings."""
+    cleaned = " ".join((text or "").split())
+    if not cleaned or _PRAISE_NEGATIVE_RE.search(cleaned):
+        return False
+    if _DIRECT_PRAISE_RE.search(cleaned):
+        return True
+    if len(cleaned.split()) <= 6 and _PRAISE_RE.search(cleaned):
+        return True
+    return False

@@ -31,7 +31,7 @@ class TranscriptReviewTests(unittest.TestCase):
             assistant._process_utterance(7, object())
 
         assistant.hud.review_transcript.assert_called_once_with(
-            "open notepda", 7, 2.0
+            "open notepda", 7, 5.0
         )
         assistant.hud.set_transcript.assert_not_called()
         assistant.hud.set_reply.assert_not_called()

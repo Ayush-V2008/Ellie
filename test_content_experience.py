@@ -1,0 +1,165 @@
+import unittest
+from unittest.mock import Mock
+
+import assistant
+import mood_art
+
+
+class MoodContextAndPraiseTests(unittest.TestCase):
+    def tearDown(self):
+        mood_art.set_current_art("playful", mood_art.MOOD_ART["playful"], visible=False)
+
+    def test_context_line_carries_current_mood_art_and_capability(self):
+        mood_art.set_current_art("proud", mood_art.MOOD_ART["proud"], visible=True)
+        line = mood_art.current_art_context_line()
+        self.assertIn("Current mood: proud", line)
+        self.assertIn(mood_art.MOOD_ART["proud"], line)
+        self.assertIn("never say you have no hands", line.lower())
+
+    def test_praise_detector_matches_nice_cute_good(self):
+        for text in ("nice", "so cute", "good", "that's cute", "good job"):
+            with self.subTest(text=text):
+                self.assertTrue(mood_art.is_praise_for_art(text))
+
+    def test_praise_detector_ignores_greetings_and_negatives(self):
+        for text in (
+            "good morning",
+            "good night",
+            "not nice",
+            "I'm good",
+            "I fixed the bug",
+            "pretty tired",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(mood_art.is_praise_for_art(text))
+
+    def test_show_mood_art_updates_context_window(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._show_mood_art("I fixed the bug", "I'm proud of you.")
+        instance.hud.show_content_text.assert_called_once_with(mood_art.MOOD_ART["proud"])
+        self.assertIn("Current mood: proud", mood_art.current_art_context_line())
+
+    def test_praise_closes_art_locally_with_proud_line(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = True
+        mood_art.set_current_art("playful", mood_art.MOOD_ART["playful"], visible=True)
+        reply = instance._maybe_handle_art_praise("so cute")
+        self.assertEqual(reply, assistant._ART_PRAISE_REPLY)
+        instance.hud.dismiss_content.assert_called_once()
+        self.assertFalse(instance._art_visible)
+
+    def test_praise_without_art_is_untouched(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = False
+        self.assertIsNone(instance._maybe_handle_art_praise("nice"))
+        instance.hud.dismiss_content.assert_not_called()
+
+    def test_pinned_art_ignores_praise_replacement_and_draw(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = True
+        instance._art_pinned = True
+        mood_art.set_current_art("proud", mood_art.MOOD_ART["proud"], visible=True)
+        self.addCleanup(
+            mood_art.set_current_art,
+            "playful",
+            mood_art.MOOD_ART["playful"],
+            visible=False,
+        )
+        self.assertIsNone(instance._maybe_handle_art_praise("so cute"))
+        instance.hud.dismiss_content.assert_not_called()
+        instance._show_mood_art("I feel exhausted", "Rest.")
+        instance.hud.show_content_text.assert_not_called()
+        self.assertIn("Current mood: proud", mood_art.current_art_context_line())
+        message, ok = instance._local_draw_art("draw something")
+        self.assertTrue(ok)
+        self.assertIn("pinned", message.lower())
+        instance.hud.show_content_text.assert_not_called()
+
+    def test_content_state_events_sync_pin_and_manual_close(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = True
+        instance._art_pinned = False
+        mood_art.set_current_art("playful", mood_art.MOOD_ART["playful"], visible=True)
+        self.addCleanup(
+            mood_art.set_current_art,
+            "playful",
+            mood_art.MOOD_ART["playful"],
+            visible=False,
+        )
+        instance.handle_content_state_event("content_pin", True)
+        self.assertTrue(instance._art_pinned)
+        instance.handle_content_state_event("content_closed", "")
+        self.assertFalse(instance._art_pinned)
+        self.assertFalse(instance._art_visible)
+        self.assertIn("Current content window: hidden", mood_art.current_art_context_line())
+
+
+class LocalContentCommandTests(unittest.TestCase):
+    def make_assistant(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = False
+        instance._art_pinned = False
+        return instance
+
+    def test_draw_intent_routes_locally_through_mood_art(self):
+        instance = self.make_assistant()
+        reply = instance._maybe_handle_local_content_intent("draw something cute")
+        self.assertIsNotNone(reply)
+        self.assertTrue(instance._art_visible)
+        instance.hud.show_content_text.assert_called_once()
+        self.assertIsNone(instance._maybe_handle_local_content_intent("tell me a joke"))
+
+    def test_close_content_window_is_local_for_expected_phrases(self):
+        for phrase in (
+            "close your content window",
+            "hide your art",
+            "close the content window",
+            "get rid of your drawing",
+        ):
+            with self.subTest(phrase=phrase):
+                instance = self.make_assistant()
+                instance._art_visible = True
+                reply = instance._maybe_handle_local_content_intent(phrase)
+                self.assertIsNotNone(reply)
+                instance.hud.clear_content.assert_called_once()
+                self.assertFalse(instance._art_visible)
+
+    def test_assistant_local_draw_uses_mood_art_and_local_close_clears(self):
+        instance = self.make_assistant()
+        message, ok = instance._local_draw_art("I feel exhausted")
+        self.assertTrue(ok)
+        self.assertTrue(message)
+        instance.hud.show_content_text.assert_called_once_with(mood_art.MOOD_ART["sleepy"])
+        self.assertTrue(instance._art_visible)
+        message, ok = instance._local_close_content()
+        self.assertTrue(ok)
+        instance.hud.clear_content.assert_called_once()
+        self.assertFalse(instance._art_visible)
+
+
+class ChatContextInjectionTests(unittest.TestCase):
+    def test_gemini_and_local_chat_prompts_include_art_context(self):
+        from gemini_client import GeminiChat
+        from local_chat import OllamaChat
+
+        mood_art.set_current_art("caring", mood_art.MOOD_ART["caring"], visible=True)
+        self.addCleanup(
+            mood_art.set_current_art,
+            "playful",
+            mood_art.MOOD_ART["playful"],
+            visible=False,
+        )
+        gemini = GeminiChat(api_key="test-key")
+        self.assertIn("Current mood: caring", gemini._system_instruction())
+        local = OllamaChat()
+        self.assertIn("Current mood: caring", local._system_prompt())
+
+
+if __name__ == "__main__":
+    unittest.main()

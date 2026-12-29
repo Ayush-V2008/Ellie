@@ -31,6 +31,10 @@ public partial class App : WpfApplication
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // The Python host speaks UTF-8 JSON over redirected stdin/stdout. Wrap
+        // the pipes directly instead of touching Console.InputEncoding, which
+        // can throw when the GUI process has no console handle attached.
+        ConfigureUtf8Console();
         if (e.Args.Any(arg => string.Equals(arg, "--popup-overlay", StringComparison.OrdinalIgnoreCase)))
         {
             var popup = new OrbPopupWindow();
@@ -41,6 +45,10 @@ public partial class App : WpfApplication
                 WritePopupEvent(new { @event = "typed_command", text });
             popup.TranscriptReviewCancelled += generation =>
                 WritePopupEvent(new { @event = "transcript_review_cancelled", generation });
+            popup.ContentPinChanged += pinned =>
+                WritePopupEvent(new { @event = "content_pin", pinned });
+            popup.ContentManualClosed += () =>
+                WritePopupEvent(new { @event = "content_closed" });
             popup.Show();
             popup.Hide();
             _ = Task.Run(() => ReadPopupCommands(popup));
@@ -59,6 +67,21 @@ public partial class App : WpfApplication
         var window = new MainWindow(startEllie);
         MainWindow = window;
         window.Show();
+    }
+
+    private static void ConfigureUtf8Console()
+    {
+        var utf8 = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        Console.SetIn(new System.IO.StreamReader(
+            Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false));
+        Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8)
+        {
+            AutoFlush = true
+        });
+        Console.SetError(new System.IO.StreamWriter(Console.OpenStandardError(), utf8)
+        {
+            AutoFlush = true
+        });
     }
 
     protected override void OnExit(ExitEventArgs e)

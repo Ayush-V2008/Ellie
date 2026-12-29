@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -48,12 +49,15 @@ public partial class OrbPopupWindow : Window
     private double _orbTop;
     private double _anchorX;
     private double _anchorY;
+    private Point _panelPlacementOffset;
+    private PopupPanelSide _effectivePanelSide = PopupPanelSide.Right;
     private bool _hasAnchor;
     private double _countdownEndsAt;
     private double _countdownDuration;
     private double _transcriptReviewEndsAt;
     private double _transcriptReviewRemaining;
     private long _transcriptReviewGeneration;
+    private string _transcriptReviewOriginalText = "";
     private bool _panelExpanded;
     private bool _closingFromHost;
     private bool _userScrolledUp;
@@ -61,6 +65,7 @@ public partial class OrbPopupWindow : Window
     private bool _transcriptReviewPaused;
     private bool _transcriptReviewSubmitting;
     private bool _transcriptReviewHoverExtended;
+    private bool _transcriptReviewEditing;
     private bool _settingInputText;
     private bool _replaceTranscriptOnNextKey;
     private PopupPanelSide _panelSide = PopupPanelSide.Right;
@@ -81,14 +86,20 @@ public partial class OrbPopupWindow : Window
     public event Action? InputOpened;
     public event Action<string>? TypedCommandSubmitted;
     public event Action<long>? TranscriptReviewCancelled;
+    public event Action<bool>? ContentPinChanged;
+    public event Action? ContentManualClosed;
 
     public OrbPopupWindow()
     {
         InitializeComponent();
         _contentWindow = new ContentWindow();
+        _contentWindow.PinChanged += pinned => ContentPinChanged?.Invoke(pinned);
+        _contentWindow.ManualClosed += () => ContentManualClosed?.Invoke();
         LocationChanged += (_, _) => UpdateContentWindowAnchor();
         _settingsPath = PopupPlacementSettings.FindSettingsPath();
         _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);
+        PanelPopup.PlacementTarget = OrbSurface;
+        PanelPopup.CustomPopupPlacementCallback = PanelPopup_CustomPopupPlacementCallback;
         OrbBase.Stroke = _orbBrush;
         OuterBloom.Stroke = _orbBrush;
         IdleRim.Stroke = _orbBrush;
@@ -137,6 +148,7 @@ public partial class OrbPopupWindow : Window
         Loaded += (_, _) =>
         {
             UpdateWorkArea();
+            PositionOrbFromAnchor();
             UpdateContentWindowAnchor();
             StartAnimations();
         };
@@ -222,6 +234,9 @@ public partial class OrbPopupWindow : Window
             case "content_clear":
                 _contentWindow.ClearContent();
                 break;
+            case "content_dismiss":
+                _contentWindow.DismissIfUnpinned();
+                break;
             case "shutdown":
                 CloseFromHost();
                 break;
@@ -267,6 +282,7 @@ public partial class OrbPopupWindow : Window
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 UpdateWorkArea();
+                PositionOrbFromAnchor();
                 UpdateContentWindowAnchor();
             }));
         }
@@ -507,6 +523,7 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
         _transcriptReviewHoverExtended = false;
+        _transcriptReviewEditing = false;
         _panelExpanded = false;
         _inputMode = PopupInputMode.None;
         _inputActive = false;
@@ -518,6 +535,12 @@ public partial class OrbPopupWindow : Window
     }
 
     private void LayoutRoot_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+        => HandlePointerEnter();
+
+    private void Panel_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+        => HandlePointerEnter();
+
+    private void HandlePointerEnter()
     {
         _hideTimer.Stop();
         _collapsePanelTimer.Stop();
@@ -534,6 +557,12 @@ public partial class OrbPopupWindow : Window
     }
 
     private void LayoutRoot_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+        => HandlePointerLeave();
+
+    private void Panel_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+        => HandlePointerLeave();
+
+    private void HandlePointerLeave()
     {
         _hoverIntentTimer.Stop();
         if (_inputMode == PopupInputMode.TranscriptReview
@@ -579,25 +608,19 @@ public partial class OrbPopupWindow : Window
     }
 
     private bool IsPointerInsideWindow()
-        => LayoutRoot.IsMouseOver;
+        => LayoutRoot.IsMouseOver || TextPanel.IsMouseOver;
 
     private void SetWindowBounds(bool expanded)
     {
         if (!expanded)
         {
             TextPanel.Visibility = Visibility.Collapsed;
-            Width = LayoutRoot.Width = OrbWindowSize;
-            Height = LayoutRoot.Height = OrbWindowSize;
-            Canvas.SetLeft(OrbSurface, 0);
-            Canvas.SetTop(OrbSurface, 0);
-            Left = _orbLeft;
-            Top = _orbTop;
+            if (PanelPopup.IsOpen)
+                PanelPopup.IsOpen = false;
             return;
         }
 
         var side = _panelSide;
-        double panelLeft;
-        double panelTop;
         double panelWidth;
         double panelHeight;
 
@@ -616,17 +639,17 @@ public partial class OrbPopupWindow : Window
             panelWidth = Math.Min(PanelMaxWidth, AvailablePanelSpace(side));
             if (panelWidth <= 0)
             {
-                SetWindowBounds(expanded: false);
+                TextPanel.Visibility = Visibility.Collapsed;
+                PanelPopup.IsOpen = false;
                 return;
             }
             panelHeight = MeasurePanelHeight(panelWidth, Math.Min(PanelMaxHeight, _workArea.Height));
-            panelLeft = side == PopupPanelSide.Left
-                ? _orbLeft - PanelGap - panelWidth
-                : _orbLeft + OrbWindowSize + PanelGap;
-            panelTop = Clamp(
-                _orbTop + (OrbWindowSize - panelHeight) / 2,
-                _workArea.Top,
-                _workArea.Bottom - panelHeight);
+            _panelPlacementOffset = new Point(
+                side == PopupPanelSide.Left ? -PanelGap - panelWidth : OrbWindowSize + PanelGap,
+                Clamp(
+                    _orbTop + (OrbWindowSize - panelHeight) / 2,
+                    _workArea.Top,
+                    _workArea.Bottom - panelHeight) - _orbTop);
         }
         else
         {
@@ -644,19 +667,20 @@ public partial class OrbPopupWindow : Window
             var panelMaxHeight = Math.Min(PanelMaxHeight, AvailablePanelSpace(side));
             if (panelWidth <= 0 || panelMaxHeight <= 0)
             {
-                SetWindowBounds(expanded: false);
+                TextPanel.Visibility = Visibility.Collapsed;
+                PanelPopup.IsOpen = false;
                 return;
             }
             panelHeight = MeasurePanelHeight(panelWidth, panelMaxHeight);
-            panelLeft = Clamp(
-                _orbLeft + (OrbWindowSize - panelWidth) / 2,
-                _workArea.Left,
-                _workArea.Right - panelWidth);
-            panelTop = side == PopupPanelSide.Top
-                ? _orbTop - PanelGap - panelHeight
-                : _orbTop + OrbWindowSize + PanelGap;
+            _panelPlacementOffset = new Point(
+                Clamp(
+                    _orbLeft + (OrbWindowSize - panelWidth) / 2,
+                    _workArea.Left,
+                    _workArea.Right - panelWidth) - _orbLeft,
+                side == PopupPanelSide.Top ? -PanelGap - panelHeight : OrbWindowSize + PanelGap);
         }
 
+        _effectivePanelSide = side;
         TextPanel.Visibility = Visibility.Visible;
         TextPanel.Width = panelWidth;
         TextPanel.Height = panelHeight;
@@ -664,7 +688,36 @@ public partial class OrbPopupWindow : Window
         ConversationScroll.MaxHeight = Math.Max(
             0,
             panelHeight - (InputHint.Visibility == Visibility.Visible ? 88 : 66));
-        SetPopupBounds(panelLeft, panelTop, panelWidth, panelHeight);
+        if (!PanelPopup.IsOpen)
+            PanelPopup.IsOpen = true;
+    }
+
+    private CustomPopupPlacement[] PanelPopup_CustomPopupPlacementCallback(
+        Size popupSize,
+        Size targetSize,
+        Point offset)
+    {
+        var placement = _effectivePanelSide switch
+        {
+            PopupPanelSide.Top or PopupPanelSide.Bottom => new Point(
+                Clamp(
+                    _orbLeft + (targetSize.Width - popupSize.Width) / 2,
+                    _workArea.Left,
+                    _workArea.Right - popupSize.Width) - _orbLeft,
+                _effectivePanelSide == PopupPanelSide.Top
+                    ? -PanelGap - popupSize.Height
+                    : targetSize.Height + PanelGap),
+            PopupPanelSide.Left or PopupPanelSide.Right => new Point(
+                _effectivePanelSide == PopupPanelSide.Left
+                    ? -PanelGap - popupSize.Width
+                    : targetSize.Width + PanelGap,
+                Clamp(
+                    _orbTop + (targetSize.Height - popupSize.Height) / 2,
+                    _workArea.Top,
+                    _workArea.Bottom - popupSize.Height) - _orbTop),
+            _ => _panelPlacementOffset
+        };
+        return [new CustomPopupPlacement(placement, PopupPrimaryAxis.None)];
     }
 
     private double AvailablePanelSpace(PopupPanelSide side) => side switch
@@ -688,22 +741,6 @@ public partial class OrbPopupWindow : Window
         return Math.Clamp(TextPanel.DesiredSize.Height, 0, maxHeight);
     }
 
-    private void SetPopupBounds(double panelLeft, double panelTop, double panelWidth, double panelHeight)
-    {
-        var left = Math.Min(_orbLeft, panelLeft);
-        var top = Math.Min(_orbTop, panelTop);
-        var right = Math.Max(_orbLeft + OrbWindowSize, panelLeft + panelWidth);
-        var bottom = Math.Max(_orbTop + OrbWindowSize, panelTop + panelHeight);
-        Width = LayoutRoot.Width = right - left;
-        Height = LayoutRoot.Height = bottom - top;
-        Left = left;
-        Top = top;
-        Canvas.SetLeft(OrbSurface, _orbLeft - left);
-        Canvas.SetTop(OrbSurface, _orbTop - top);
-        Canvas.SetLeft(TextPanel, panelLeft - left);
-        Canvas.SetTop(TextPanel, panelTop - top);
-    }
-
     private static double Clamp(double value, double minimum, double maximum)
         => Math.Clamp(value, minimum, Math.Max(minimum, maximum));
 
@@ -719,6 +756,15 @@ public partial class OrbPopupWindow : Window
         _orbLeft = _workArea.Left + position.X;
         _orbTop = _workArea.Top + position.Y;
         SetWindowBounds(expanded: _panelExpanded);
+    }
+
+    private void PositionOrbFromAnchor()
+    {
+        if (Math.Abs(Left - _orbLeft) > 0.01 || Math.Abs(Top - _orbTop) > 0.01)
+        {
+            Left = _orbLeft;
+            Top = _orbTop;
+        }
     }
 
     private void UpdateContentWindowAnchor()
@@ -739,6 +785,7 @@ public partial class OrbPopupWindow : Window
         var position = PopupPlacementSettings.ToPosition(anchor, _workArea);
         _orbLeft = _workArea.Left + position.X;
         _orbTop = _workArea.Top + position.Y;
+        PositionOrbFromAnchor();
         UpdateContentWindowAnchor();
         SetWindowBounds(_panelExpanded);
     }
@@ -793,12 +840,13 @@ public partial class OrbPopupWindow : Window
         try
         {
             DragMove();
-            var orbLeft = Left + Canvas.GetLeft(OrbSurface);
-            var orbTop = Top + Canvas.GetTop(OrbSurface);
+            var orbLeft = Left;
+            var orbTop = Top;
             _orbLeft = Math.Clamp(orbLeft, _workArea.Left,
                 Math.Max(_workArea.Left, _workArea.Right - OrbWindowSize));
             _orbTop = Math.Clamp(orbTop, _workArea.Top,
                 Math.Max(_workArea.Top, _workArea.Bottom - OrbWindowSize));
+            PositionOrbFromAnchor();
             _anchorX = (_orbLeft - _workArea.Left) / Math.Max(1, _workArea.Width);
             _anchorY = (_orbTop - _workArea.Top) / Math.Max(1, _workArea.Height);
             SetWindowBounds(expanded: _panelExpanded);
@@ -865,13 +913,17 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
         _transcriptReviewHoverExtended = false;
+        _transcriptReviewEditing = false;
         _replaceTranscriptOnNextKey = false;
+        _transcriptReviewOriginalText = text;
         PanelTranscript.Text = text;
-        PanelTranscript.Visibility = Visibility.Collapsed;
+        PanelTranscript.Visibility = Visibility.Visible;
         _userScrolledUp = false;
         SetInputText(text);
         InputHint.Visibility = Visibility.Visible;
-        CommandInput.Visibility = Visibility.Visible;
+        // Review starts as read-only transcript text. Clicking it switches to
+        // the editable textbox and pauses the countdown.
+        CommandInput.Visibility = Visibility.Collapsed;
         _historyIndex = _typedHistory.Count;
         _historyDraft = text;
         _transcriptReviewRemaining = Math.Max(0.1, seconds);
@@ -961,8 +1013,9 @@ public partial class OrbPopupWindow : Window
             _transcriptReviewEndsAt - Environment.TickCount64 / 1000.0);
         _transcriptReviewRemaining = remaining;
         var seconds = (int)Math.Ceiling(remaining);
-        InputHint.Text =
-            $"Sending in {seconds}s... | click/type to edit | Enter now | Esc cancels";
+        InputHint.Text = _transcriptReviewEditing
+            ? "Editing transcript - auto-send paused | Enter sends now | Esc stops editing"
+            : $"Sending in {seconds}s... | click transcript to edit | Esc cancels";
         if (remaining <= 0)
         {
             _transcriptReviewTimer.Stop();
@@ -970,7 +1023,7 @@ public partial class OrbPopupWindow : Window
             if (_transcriptReviewSubmitting)
                 return;
             _transcriptReviewSubmitting = true;
-            var text = CommandInput.Text.Trim();
+            var text = (_transcriptReviewEditing ? CommandInput.Text : PanelTranscript.Text).Trim();
             if (text.Length > 0)
                 SubmitTypedCommand(text);
             else
@@ -1001,18 +1054,74 @@ public partial class OrbPopupWindow : Window
         if (_inputMode != PopupInputMode.TranscriptReview
             || _transcriptReviewSubmitting)
             return;
-        // Focus-out is the only path that starts a fresh 5s countdown and it
-        // also consumes the single hover extension for this popup.
         _transcriptReviewPaused = false;
-        _transcriptReviewHoverExtended = true;
-        StartTranscriptReviewCountdown(TranscriptReviewHoverSeconds);
+        // Resume from the remaining time captured when editing started.
+        var remaining = Math.Max(0.1, _transcriptReviewRemaining);
+        StartTranscriptReviewCountdown(remaining);
+    }
+
+    private void BeginTranscriptReviewEdit()
+    {
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewSubmitting)
+            return;
+        _transcriptReviewEditing = true;
+        _inputActive = true;
+        _hideTimer.Stop();
+        _collapsePanelTimer.Stop();
+        if (!_panelExpanded)
+            ShowPanel();
+        PanelTranscript.Visibility = Visibility.Collapsed;
+        CommandInput.Visibility = Visibility.Visible;
+        SetInputText(PanelTranscript.Text);
+        PauseTranscriptReview();
+        InputHint.Visibility = Visibility.Visible;
+        Activate();
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_inputMode != PopupInputMode.TranscriptReview || !_transcriptReviewEditing)
+                return;
+            CommandInput.Focus();
+            Keyboard.Focus(CommandInput);
+            CommandInput.CaretIndex = CommandInput.Text.Length;
+            CommandInput.ScrollToEnd();
+        }), DispatcherPriority.Input);
+    }
+
+    private void EndTranscriptReviewEditing(bool resume)
+    {
+        if (_inputMode != PopupInputMode.TranscriptReview)
+            return;
+        _transcriptReviewEditing = false;
+        _inputActive = false;
+        // Esc / focus-out cancels the edit: restore the original transcript and
+        // resume the countdown with that text.
+        SetInputText(_transcriptReviewOriginalText);
+        PanelTranscript.Text = _transcriptReviewOriginalText;
+        PanelTranscript.Visibility = Visibility.Visible;
+        CommandInput.Visibility = Visibility.Collapsed;
+        if (resume)
+            ResumeTranscriptReview();
+    }
+
+    private void PanelTranscript_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_inputMode != PopupInputMode.TranscriptReview || _transcriptReviewSubmitting)
+            return;
+        if (!_transcriptReviewEditing)
+            BeginTranscriptReviewEdit();
+        e.Handled = true;
     }
 
     private void CommandInput_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         _hideTimer.Stop();
         _inputActive = true;
-        PauseTranscriptReview();
+        if (_inputMode == PopupInputMode.TranscriptReview)
+        {
+            _transcriptReviewEditing = true;
+            PauseTranscriptReview();
+        }
         if (_inputMode == PopupInputMode.Inline && _replaceTranscriptOnNextKey)
             CommandInput.SelectAll();
         _replaceTranscriptOnNextKey = false;
@@ -1022,7 +1131,11 @@ public partial class OrbPopupWindow : Window
     {
         _inputActive = false;
         if (_inputMode == PopupInputMode.TranscriptReview)
-            ResumeTranscriptReview();
+        {
+            if (_transcriptReviewEditing)
+                EndTranscriptReviewEditing(resume: true);
+            return;
+        }
     }
 
     private void CommandInput_TextChanged(object sender, TextChangedEventArgs e)
@@ -1058,7 +1171,12 @@ public partial class OrbPopupWindow : Window
         else if (e.Key == Key.Escape)
         {
             if (_inputMode == PopupInputMode.TranscriptReview)
-                CancelTranscriptReview(notifyHost: true);
+            {
+                if (_transcriptReviewEditing)
+                    EndTranscriptReviewEditing(resume: true);
+                else
+                    CancelTranscriptReview(notifyHost: true);
+            }
             else
                 HideInlineInput();
             e.Handled = true;
@@ -1105,6 +1223,7 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
         _transcriptReviewHoverExtended = false;
+        _transcriptReviewEditing = false;
         if (_inputMode == PopupInputMode.TranscriptReview)
             _transcriptReviewSubmitting = true;
         if (_typedHistory.Count == 0 || _typedHistory[^1] != text)
@@ -1152,6 +1271,7 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
         _transcriptReviewHoverExtended = false;
+        _transcriptReviewEditing = false;
         _inputActive = false;
         _inputMode = PopupInputMode.None;
         HideInput(clearText: true);

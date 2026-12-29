@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 
 import config
+import mood_art
 from gemini_client import _clean_reply, _load_memory_text, _local_context_line
 from local_commands import guard_llm_action_reply
 
@@ -55,7 +56,11 @@ class OllamaChat:
         self.timeout = float(config.LOCAL_TIMEOUT_SECONDS if timeout is None else timeout)
 
     def _system_prompt(self) -> str:
-        parts = [config.SYSTEM_PROMPT, _local_context_line()]
+        parts = [
+            config.SYSTEM_PROMPT,
+            _local_context_line(),
+            mood_art.current_art_context_line(),
+        ]
         memory = _load_memory_text()
         if memory:
             parts.append(memory)
