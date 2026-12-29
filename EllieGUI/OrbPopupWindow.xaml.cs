@@ -26,7 +26,6 @@ public partial class OrbPopupWindow : Window
     private const double PanelGap = 12;
     private const double PanelMaxWidth = 340;
     private const double PanelMaxHeight = 300;
-    private const double TranscriptReviewHoverSeconds = 5.0;
     private static readonly Duration StateTransition = new(TimeSpan.FromMilliseconds(320));
     private const int TypedInputHotkeyId = 0xE114;
     private const int WmHotkey = 0x0312;
@@ -34,6 +33,7 @@ public partial class OrbPopupWindow : Window
     private const uint ModControl = 0x0002;
     private const uint ModNoRepeat = 0x4000;
     private const uint VkT = 0x54;
+    private const uint GaRootOwner = 3;
     private readonly DispatcherTimer _hoverIntentTimer;
     private readonly DispatcherTimer _hideTimer;
     private readonly DispatcherTimer _collapsePanelTimer;
@@ -67,7 +67,6 @@ public partial class OrbPopupWindow : Window
     private bool _inputActive;
     private bool _transcriptReviewPaused;
     private bool _transcriptReviewSubmitting;
-    private bool _transcriptReviewHoverExtended;
     private bool _transcriptReviewEditing;
     private bool _settingInputText;
     private bool _replaceTranscriptOnNextKey;
@@ -85,6 +84,34 @@ public partial class OrbPopupWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
     public event Action? CloseRequested;
     public event Action? InputOpened;
@@ -569,7 +596,6 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
-        _transcriptReviewHoverExtended = false;
         _transcriptReviewEditing = false;
         _panelExpanded = false;
         _inputMode = PopupInputMode.None;
@@ -591,7 +617,7 @@ public partial class OrbPopupWindow : Window
     {
         _hideTimer.Stop();
         _collapsePanelTimer.Stop();
-        ExtendTranscriptReviewForHover();
+        PauseTranscriptReviewForHover();
         if (!_panelExpanded)
         {
             _hoverIntentTimer.Stop();
@@ -615,9 +641,15 @@ public partial class OrbPopupWindow : Window
         if (_inputMode == PopupInputMode.TranscriptReview
             && !CommandInput.IsKeyboardFocusWithin)
         {
-            // Leaving before expiry keeps the original deadline. While the
-            // input is focused, the editing pause remains in effect.
             _inputActive = false;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_inputMode == PopupInputMode.TranscriptReview
+                    && !_transcriptReviewSubmitting
+                    && !_transcriptReviewEditing
+                    && !IsPointerInsideWindow())
+                    SubmitTranscriptReviewNow();
+            }), DispatcherPriority.Input);
         }
         if (_panelExpanded)
         {
@@ -655,7 +687,21 @@ public partial class OrbPopupWindow : Window
     }
 
     private bool IsPointerInsideWindow()
-        => LayoutRoot.IsMouseOver || TextPanel.IsMouseOver;
+    {
+        if (LayoutRoot.IsMouseOver || TextPanel.IsMouseOver)
+            return true;
+        var window = new WindowInteropHelper(this).Handle;
+        if (window == IntPtr.Zero || !GetCursorPos(out var cursor))
+            return false;
+        var hoveredWindow = WindowFromPoint(cursor);
+        if (hoveredWindow != IntPtr.Zero
+            && GetAncestor(hoveredWindow, GaRootOwner) == GetAncestor(window, GaRootOwner))
+            return true;
+        if (!GetWindowRect(window, out var bounds))
+            return false;
+        return cursor.X >= bounds.Left && cursor.X < bounds.Right
+            && cursor.Y >= bounds.Top && cursor.Y < bounds.Bottom;
+    }
 
     private void SetWindowBounds(bool expanded)
     {
@@ -959,7 +1005,6 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewGeneration = generation;
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
-        _transcriptReviewHoverExtended = false;
         _transcriptReviewEditing = false;
         _replaceTranscriptOnNextKey = false;
         _transcriptReviewOriginalText = text;
@@ -982,7 +1027,8 @@ public partial class OrbPopupWindow : Window
             Show();
         }
         Topmost = true;
-        if (IsPointerInsideWindow())
+        var pointerInside = IsPointerInsideWindow();
+        if (pointerInside)
         {
             ShowPanel();
         }
@@ -993,40 +1039,30 @@ public partial class OrbPopupWindow : Window
             SetWindowBounds(expanded: false);
         }
 
-        // The normal countdown starts immediately even while hovered. A first
-        // hover extends it once to 5s; focus inside the editor is the only
-        // indefinite pause.
-        StartTranscriptReviewCountdown(seconds);
-        if (CommandInput.IsKeyboardFocusWithin)
-            PauseTranscriptReview();
-        else if (IsPointerInsideWindow())
-            ExtendTranscriptReviewForHover();
-        else
+        void StartReviewForPointer()
         {
-            // A popup can appear directly under a stationary pointer without a
-            // MouseEnter event. Re-check after layout so that first hover still
-            // gets its one 5s extension.
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (_inputMode != PopupInputMode.TranscriptReview || _transcriptReviewSubmitting)
+                return;
+            if (!pointerInside && IsPointerInsideWindow())
             {
-                if (_inputMode == PopupInputMode.TranscriptReview
-                    && !_transcriptReviewSubmitting
-                    && !CommandInput.IsKeyboardFocusWithin
-                    && IsPointerInsideWindow())
-                    ExtendTranscriptReviewForHover();
-            }), DispatcherPriority.Loaded);
+                pointerInside = true;
+                ShowPanel();
+            }
+            if (!pointerInside)
+            {
+                SubmitTranscriptReviewNow();
+                return;
+            }
+            if (CommandInput.IsKeyboardFocusWithin)
+                PauseTranscriptReview();
+            else
+                StartTranscriptReviewCountdown(seconds);
         }
-    }
 
-    private void ExtendTranscriptReviewForHover()
-    {
-        if (_inputMode != PopupInputMode.TranscriptReview
-            || _transcriptReviewSubmitting
-            || _transcriptReviewHoverExtended)
-            return;
-        _transcriptReviewHoverExtended = true;
-        if (_transcriptReviewPaused)
-            return;
-        StartTranscriptReviewCountdown(TranscriptReviewHoverSeconds);
+        if (pointerInside)
+            StartReviewForPointer();
+        else
+            Dispatcher.BeginInvoke(new Action(StartReviewForPointer), DispatcherPriority.Loaded);
     }
 
     private void StartTranscriptReviewCountdown(double seconds)
@@ -1094,6 +1130,32 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewTimer.Stop();
         InputHint.Visibility = Visibility.Visible;
         InputHint.Text = "Editing transcript - auto-send paused | Enter sends now | Esc cancels";
+    }
+
+    private void PauseTranscriptReviewForHover()
+    {
+        if (_inputMode != PopupInputMode.TranscriptReview
+            || _transcriptReviewSubmitting
+            || _transcriptReviewEditing
+            || _transcriptReviewPaused
+            || !_transcriptReviewTimer.IsEnabled)
+            return;
+        _transcriptReviewRemaining = Math.Max(
+            0,
+            _transcriptReviewEndsAt - Environment.TickCount64 / 1000.0);
+        _transcriptReviewPaused = true;
+        _transcriptReviewTimer.Stop();
+        InputHint.Visibility = Visibility.Visible;
+        InputHint.Text = "Click transcript to edit | leave to send now | Esc cancels";
+    }
+
+    private void SubmitTranscriptReviewNow()
+    {
+        var text = PanelTranscript.Text.Trim();
+        if (text.Length > 0)
+            SubmitTypedCommand(text);
+        else
+            CancelTranscriptReview(notifyHost: true);
     }
 
     private void ResumeTranscriptReview()
@@ -1269,7 +1331,6 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewTimer.Stop();
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
-        _transcriptReviewHoverExtended = false;
         _transcriptReviewEditing = false;
         if (_inputMode == PopupInputMode.TranscriptReview)
             _transcriptReviewSubmitting = true;
@@ -1317,7 +1378,6 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewEndsAt = 0;
         _transcriptReviewPaused = false;
         _transcriptReviewSubmitting = false;
-        _transcriptReviewHoverExtended = false;
         _transcriptReviewEditing = false;
         _inputActive = false;
         _inputMode = PopupInputMode.None;
