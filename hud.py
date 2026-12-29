@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import subprocess
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from typing import Callable
 
 import config
@@ -60,18 +62,25 @@ _ALLOWED_SHOW_REASONS = {
 }
 
 
+def _renderer_executable() -> Path:
+    candidates: list[Path] = []
+    override = (os.environ.get("ELLIE_GUI_EXE") or "").strip()
+    if override:
+        candidates.append(Path(override))
+    candidates.append(
+        config.BASE_DIR / "EllieGUI" / "bin" / "Release" / "net9.0-windows" / "Ellie.exe"
+    )
+    candidates.append(Path(r"C:\EllieDist\Ellie.exe"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    joined = ", ".join(str(path) for path in candidates)
+    raise FileNotFoundError(f"Ellie popup renderer was not found (tried: {joined})")
+
+
 class _WpfPopup:
     def __init__(self, on_event: Callable[[tuple], None]) -> None:
-        executable = (
-            config.BASE_DIR
-            / "EllieGUI"
-            / "bin"
-            / "Release"
-            / "net9.0-windows"
-            / "Ellie.exe"
-        )
-        if not executable.is_file():
-            raise FileNotFoundError(f"Ellie popup renderer was not built: {executable}")
+        executable = _renderer_executable()
         self._process = subprocess.Popen(
             [str(executable), "--popup-overlay"],
             cwd=str(config.BASE_DIR),
