@@ -13,6 +13,7 @@ internal sealed record ChatHistoryEntry(
 
 internal sealed class ChatHistoryStore(string path)
 {
+    public const int InitialLimit = 50;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly string _path = path;
     private readonly List<byte> _pendingBytes = [];
@@ -26,7 +27,7 @@ internal sealed class ChatHistoryStore(string path)
     {
         var initial = File.Exists(_path)
             ? File.ReadLines(_path).Select(ParseLine).Where(entry => entry is not null)
-                .Select(entry => entry!).TakeLast(200).ToArray()
+                .Select(entry => entry!).TakeLast(InitialLimit).ToArray()
             : [];
         Entries = initial;
         _readOffset = File.Exists(_path) ? new FileInfo(_path).Length : 0;
@@ -97,7 +98,7 @@ internal sealed class ChatHistoryStore(string path)
 
         _lastWriteTimeUtc = File.GetLastWriteTimeUtc(_path);
         if (appended.Count > 0)
-            Entries = Entries.Concat(appended).ToArray();
+            Entries = Entries.Concat(appended).TakeLast(InitialLimit).ToArray();
         return appended;
     }
 

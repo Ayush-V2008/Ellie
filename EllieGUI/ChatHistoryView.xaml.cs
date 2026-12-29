@@ -10,7 +10,6 @@ public partial class ChatHistoryView : UserControl
 {
     private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private ChatHistoryStore? _store;
-    private bool _loadedHistory;
     private bool _stickToBottom = true;
     public string? HistoryFilePath { get; set; }
 
@@ -25,14 +24,23 @@ public partial class ChatHistoryView : UserControl
     {
         if (IsVisible)
         {
-            if (!_loadedHistory)
-                LoadHistory();
+            RefreshFromDisk();
             _pollTimer.Start();
         }
         else
         {
             _pollTimer.Stop();
         }
+    }
+
+    private void RefreshFromDisk()
+    {
+        if (HistoryFilePath is null)
+            return;
+        _stickToBottom = true;
+        if (!string.IsNullOrEmpty(SearchInput.Text))
+            SearchInput.Text = string.Empty;
+        LoadHistory();
     }
 
     private void LoadHistory()
@@ -44,9 +52,11 @@ public partial class ChatHistoryView : UserControl
         try
         {
             _store.LoadInitial();
-            _loadedHistory = true;
             RenderEntries();
             HistoryStatus.Text = "Read-only · newest messages at the bottom";
+            Dispatcher.BeginInvoke(
+                new Action(() => HistoryScrollViewer.ScrollToEnd()),
+                DispatcherPriority.Loaded);
         }
         catch (IOException ex)
         {
@@ -106,7 +116,9 @@ public partial class ChatHistoryView : UserControl
 
         var atBottom = _stickToBottom;
         HistoryItemsPanel.Children.Clear();
-        var entries = ChatHistoryStore.Filter(_store.Entries, SearchInput.Text);
+        var entries = ChatHistoryStore.Filter(_store.Entries, SearchInput.Text)
+            .TakeLast(ChatHistoryStore.InitialLimit)
+            .ToArray();
         foreach (var entry in entries)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -163,7 +175,7 @@ public partial class ChatHistoryView : UserControl
             HistoryItemsPanel.Children.Add(row);
         }
 
-        if (entries.Count == 0)
+        if (entries.Length == 0)
         {
             HistoryItemsPanel.Children.Add(new TextBlock
             {
@@ -176,7 +188,12 @@ public partial class ChatHistoryView : UserControl
         }
 
         if (atBottom)
+        {
             HistoryScrollViewer.ScrollToEnd();
+            Dispatcher.BeginInvoke(
+                new Action(() => HistoryScrollViewer.ScrollToEnd()),
+                DispatcherPriority.Loaded);
+        }
         _stickToBottom = atBottom;
     }
 }
