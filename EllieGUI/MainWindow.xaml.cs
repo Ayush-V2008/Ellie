@@ -133,14 +133,17 @@ public partial class MainWindow : Window
 
     private static string FindRepositoryRoot()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
-            if (File.Exists(IOPath.Combine(directory.FullName, "ellie.py")))
-                return directory.FullName;
-            directory = directory.Parent;
+            var directory = new DirectoryInfo(start);
+            while (directory is not null)
+            {
+                if (File.Exists(IOPath.Combine(directory.FullName, "ellie.py")))
+                    return directory.FullName;
+                directory = directory.Parent;
+            }
         }
-        throw new DirectoryNotFoundException("Could not locate ellie.py above the GUI executable.");
+        throw new DirectoryNotFoundException("Could not locate ellie.py above the GUI executable or from the working directory.");
     }
 
     private void RestoreWindowBounds()
