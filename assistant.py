@@ -32,6 +32,7 @@ import chat_history
 import config
 import control_state
 import model_control
+import pc_actions
 import popup_debug
 from audio import AudioListener
 from gemini_client import GeminiChat, GeminiError
@@ -781,7 +782,7 @@ class EllieAssistant:
 
     def _make_command_handler(self) -> LocalCommandHandler:
         tts = getattr(self, "tts", None)
-        return LocalCommandHandler(
+        return pc_actions.PCActionCommandHandler(
             on_timer_done=self._queue_timer_done,
             on_vram_needed=getattr(tts, "acquire_vram", None),
             on_vram_released=getattr(tts, "release_vram", None),
