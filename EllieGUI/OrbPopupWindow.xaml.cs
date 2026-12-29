@@ -37,6 +37,7 @@ public partial class OrbPopupWindow : Window
     private readonly DispatcherTimer _collapsePanelTimer;
     private readonly DispatcherTimer _countdownTimer;
     private readonly DispatcherTimer _transcriptReviewTimer;
+    private readonly ContentWindow _contentWindow;
     private readonly List<string> _typedHistory = [];
     private readonly string _settingsPath;
     private readonly SolidColorBrush _orbBrush = new(Color.FromRgb(57, 229, 140));
@@ -84,6 +85,8 @@ public partial class OrbPopupWindow : Window
     public OrbPopupWindow()
     {
         InitializeComponent();
+        _contentWindow = new ContentWindow();
+        LocationChanged += (_, _) => UpdateContentWindowAnchor();
         _settingsPath = PopupPlacementSettings.FindSettingsPath();
         _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);
         OrbBase.Stroke = _orbBrush;
@@ -134,6 +137,7 @@ public partial class OrbPopupWindow : Window
         Loaded += (_, _) =>
         {
             UpdateWorkArea();
+            UpdateContentWindowAnchor();
             StartAnimations();
         };
         SourceInitialized += (_, _) =>
@@ -203,6 +207,21 @@ public partial class OrbPopupWindow : Window
             case "countdown_clear":
                 ClearCountdown();
                 break;
+            // JSONL stdin IPC: {"type":"content_text","text":"..."},
+            // {"type":"content_image","path":"..."}, {"type":"content_hide"},
+            // {"type":"content_clear"}.
+            case "content_text":
+                _contentWindow.ShowText(ReadString(root, "text"));
+                break;
+            case "content_image":
+                _contentWindow.ShowImage(ReadString(root, "path"));
+                break;
+            case "content_hide":
+                _contentWindow.HideContent();
+                break;
+            case "content_clear":
+                _contentWindow.ClearContent();
+                break;
             case "shutdown":
                 CloseFromHost();
                 break;
@@ -237,13 +256,20 @@ public partial class OrbPopupWindow : Window
         _transcriptReviewTimer.Stop();
         if (_typedInputHotkeyRegistered)
             UnregisterHotKey(new WindowInteropHelper(this).Handle, TypedInputHotkeyId);
+        _contentWindow.Close();
         base.OnClosed(e);
     }
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (message == 0x02E0)
-            Dispatcher.BeginInvoke(new Action(UpdateWorkArea));
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateWorkArea();
+                UpdateContentWindowAnchor();
+            }));
+        }
         if (message == WmHotkey && wParam.ToInt32() == TypedInputHotkeyId)
         {
             handled = true;
@@ -695,6 +721,9 @@ public partial class OrbPopupWindow : Window
         SetWindowBounds(expanded: _panelExpanded);
     }
 
+    private void UpdateContentWindowAnchor()
+        => _contentWindow.UpdateAnchor(Left, Top, _workArea);
+
     private void ApplyAnchor(JsonElement root)
     {
         UpdateWorkArea();
@@ -710,6 +739,7 @@ public partial class OrbPopupWindow : Window
         var position = PopupPlacementSettings.ToPosition(anchor, _workArea);
         _orbLeft = _workArea.Left + position.X;
         _orbTop = _workArea.Top + position.Y;
+        UpdateContentWindowAnchor();
         SetWindowBounds(_panelExpanded);
     }
 

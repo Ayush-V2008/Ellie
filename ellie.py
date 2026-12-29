@@ -159,6 +159,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="hidden",
         help="Start silently in the system tray (HUD stays hidden until woken).",
     )
+    parser.add_argument(
+        "--test-content-window",
+        action="store_true",
+        help="Show test ASCII art, then the Ellie icon, in the content window.",
+    )
     return parser.parse_args(argv)
 
 
@@ -341,6 +346,22 @@ def main() -> int:
     )
 
     assistant.start()
+    if args.test_content_window:
+        hud.show("f9")
+        hud.show_content_text(
+            "  .-=====-.\n"
+            " /  ELLIE  \\\n"
+            "|  +----+  |\n"
+            "|  | :-) |  |\n"
+            "|  +----+  |\n"
+            " \\________/"
+        )
+        image_timer = threading.Timer(
+            6.0,
+            lambda: hud.show_content_image(str(base_dir / "assets" / "ellie.ico")),
+        )
+        image_timer.daemon = True
+        image_timer.start()
     popup_debug.event("ELLIE_READY", pid=os.getpid(), mode=model_control.get_mode())
     try:
         hud.run()

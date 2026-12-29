@@ -253,6 +253,18 @@ class HUD:
     def clear_followup_countdown(self) -> None:
         self._queue.put(("countdown_clear", 0.0, ""))
 
+    def show_content_text(self, text: str) -> None:
+        self._queue.put(("content_text", str(text), ""))
+
+    def show_content_image(self, path: str) -> None:
+        self._queue.put(("content_image", str(path), ""))
+
+    def hide_content(self) -> None:
+        self._queue.put(("content_hide", "", ""))
+
+    def clear_content(self) -> None:
+        self._queue.put(("content_clear", "", ""))
+
     def set_voice_hint(self, text: str) -> None:
         pass
 
@@ -317,6 +329,14 @@ class HUD:
                     self._countdown_total = 0.0
                     self._countdown_detail = ""
                     self._send_renderer({"type": "countdown_clear"})
+                elif kind == "content_text":
+                    self._send_renderer({"type": "content_text", "text": value})
+                elif kind == "content_image":
+                    self._send_renderer({"type": "content_image", "path": value})
+                elif kind == "content_hide":
+                    self._send_renderer({"type": "content_hide"})
+                elif kind == "content_clear":
+                    self._send_renderer({"type": "content_clear"})
         except queue.Empty:
             pass
 
