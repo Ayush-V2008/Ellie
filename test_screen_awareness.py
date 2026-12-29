@@ -14,6 +14,7 @@ from gemini_client import GeminiRequestError
 from screen_awareness import (
     ForegroundWindow,
     ScreenAwarenessWatcher,
+    detect_fullscreen,
     parse_awareness_command,
 )
 
@@ -78,7 +79,7 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
         capture.assert_not_called()
         poll.assert_not_called()
 
-    def test_fullscreen_and_configured_processes_are_blocked(self):
+    def test_unprompted_awareness_blocks_fullscreen_and_configured_processes(self):
         model_control.set_screen_awareness_enabled(True)
         model_control.CONFIG_PATH.write_text(
             json.dumps(
@@ -100,10 +101,164 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
             poll=lambda: current[0],
         )
 
-        self.assertIsNone(watcher.capture_for_user()[1])
+        self.assertIsNone(watcher._allowed_window(for_user=False)[0])
         current[0] = ForegroundWindow("bankapp.exe", "Bank")
-        self.assertIsNone(watcher.capture_for_user()[1])
+        self.assertIsNone(watcher._allowed_window(for_user=False)[0])
         capture.assert_not_called()
+
+    def test_direct_capture_overrides_fullscreen_blocklist_and_cooldown(self):
+        model_control.set_screen_awareness_enabled(True)
+        model_control.CONFIG_PATH.write_text(
+            json.dumps(
+                {
+                    "screen_awareness_enabled": True,
+                    "screen_awareness_blocklist": ["bankapp.exe"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        capture = Mock(return_value=b"image")
+        current = [ForegroundWindow("game.exe", "Game", fullscreen=True)]
+        watcher = ScreenAwarenessWatcher(
+            capture=capture,
+            observe=Mock(),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=lambda: current[0],
+        )
+
+        window, image, message = watcher.capture_for_user()
+        self.assertEqual(window.process_name, "game.exe")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+
+        current[0] = ForegroundWindow("bankapp.exe", "Bank")
+        window, image, message = watcher.capture_for_user()
+        self.assertEqual(window.process_name, "bankapp.exe")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+
+        watcher.report_error(RuntimeError("temporary API failure"))
+        current[0] = ForegroundWindow("brave.exe", "Brave")
+        window, image, message = watcher.capture_for_user()
+        self.assertEqual(window.process_name, "brave.exe")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+        self.assertEqual(capture.call_count, 3)
+
+    def test_fullscreen_detection_with_fake_rects(self):
+        monitor = (0, 0, 1920, 1080)
+        work = (0, 0, 1920, 1040)
+
+        maximized = detect_fullscreen(
+            (-8, -8, 1928, 1048),
+            monitor,
+            work,
+            visible_rect=(0, 0, 1920, 1040),
+            is_maximized=True,
+        )
+        self.assertFalse(maximized.fullscreen)
+        self.assertFalse(maximized.taskbar_covered)
+
+        true_fullscreen = detect_fullscreen(
+            (0, 0, 1920, 1080),
+            monitor,
+            work,
+            visible_rect=(0, 0, 1920, 1080),
+        )
+        self.assertTrue(true_fullscreen.fullscreen)
+        self.assertTrue(true_fullscreen.taskbar_covered)
+
+        exclusive = detect_fullscreen(
+            (0, 0, 1920, 1040),
+            monitor,
+            work,
+            visible_rect=(0, 0, 1920, 1040),
+            exclusive_fullscreen=True,
+        )
+        self.assertTrue(exclusive.fullscreen)
+
+        borderless_auto_hide = detect_fullscreen(
+            (0, 0, 1920, 1080),
+            monitor,
+            monitor,
+            visible_rect=(0, 0, 1920, 1080),
+        )
+        self.assertTrue(borderless_auto_hide.fullscreen)
+
+    def test_own_windows_are_ignored_and_previous_non_own_window_is_used(self):
+        model_control.set_screen_awareness_enabled(True)
+        capture = Mock(return_value=b"image")
+        current = [
+            ForegroundWindow("brave.exe", "Brave"),
+            ForegroundWindow("ellie.exe", "Ellie control panel", is_own=True),
+        ]
+        watcher = ScreenAwarenessWatcher(
+            capture=capture,
+            observe=Mock(),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=lambda: current[0],
+        )
+
+        window, image, message = watcher.capture_for_user()
+        self.assertEqual(window.process_name, "brave.exe")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+
+        current[0] = current[1]
+        window, image, message = watcher.capture_for_user()
+        self.assertEqual(window.process_name, "brave.exe")
+        self.assertEqual(window.title, "Brave")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+
+    def test_own_window_without_previous_non_own_is_no_active_window(self):
+        model_control.set_screen_awareness_enabled(True)
+        watcher = ScreenAwarenessWatcher(
+            capture=Mock(return_value=b"image"),
+            observe=Mock(),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=lambda: ForegroundWindow("ellie.exe", "Ellie orb", is_own=True),
+        )
+        window, image, message = watcher.capture_for_user()
+        self.assertIsNone(window)
+        self.assertIsNone(image)
+        self.assertIn("no active window", message.lower())
+
+    def test_gate_decision_logs_debug_context(self):
+        model_control.set_screen_awareness_enabled(True)
+        watcher = ScreenAwarenessWatcher(
+            capture=Mock(return_value=b"image"),
+            observe=Mock(),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=lambda: ForegroundWindow(
+                "game.exe",
+                "Game",
+                fullscreen=True,
+                window_rect=(0, 0, 1920, 1080),
+                monitor_rect=(0, 0, 1920, 1080),
+                taskbar_covered=True,
+                fullscreen_reason="window covers the full monitor including the taskbar area",
+            ),
+        )
+        with self.assertLogs("screen_awareness", level="INFO") as captured:
+            watcher._allowed_window(for_user=False)
+        line = next(
+            message for message in captured.output if "SCREEN_GATE" in message
+        )
+        self.assertIn("decision=deny", line)
+        self.assertIn("process=game.exe", line)
+        self.assertIn("title='Game'", line)
+        self.assertIn("rect=(0, 0, 1920, 1080)", line)
+        self.assertIn("monitor_rect=(0, 0, 1920, 1080)", line)
+        self.assertIn("taskbar_covered=yes", line)
 
     def test_manual_capture_is_in_memory_and_respects_enabled_gate(self):
         model_control.set_screen_awareness_enabled(True)
@@ -157,7 +312,7 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
         observe.assert_called_once_with(b"jpeg bytes", "Project")
         on_observation.assert_not_called()
 
-    def test_api_error_is_shown_and_backs_off_manual_capture(self):
+    def test_api_error_is_shown_but_direct_capture_still_runs(self):
         model_control.set_screen_awareness_enabled(True)
         capture = Mock(return_value=b"jpeg bytes")
         on_error = Mock()
@@ -174,11 +329,11 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
         watcher.report_error(error)
         window, image, message = watcher.capture_for_user()
 
-        self.assertIsNone(window)
-        self.assertIsNone(image)
-        self.assertIn("paused after an API error", message)
+        self.assertEqual(window.process_name, "code.exe")
+        self.assertEqual(image, b"jpeg bytes")
+        self.assertIsNone(message)
         on_error.assert_called_once_with(str(error))
-        capture.assert_not_called()
+        capture.assert_called_once_with()
 
     def test_screenshot_and_comment_cooldowns_are_independent(self):
         model_control.set_screen_awareness_enabled(True)
