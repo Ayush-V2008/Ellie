@@ -82,6 +82,8 @@ public partial class MainWindow : Window
     public MainWindow(bool startEllieOnLoad = false)
     {
         InitializeComponent();
+        DarkTitleBar.Attach(this);
+        Loaded += (_, _) => DarkTitleBar.Apply(this);
         _repositoryRoot = FindRepositoryRoot();
         HistoryView.HistoryFilePath = IOPath.Combine(_repositoryRoot, "data", "chat_history.jsonl");
         _controlStateStore = new ControlStateStore(
