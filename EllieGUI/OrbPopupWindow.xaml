@@ -85,6 +85,11 @@
           </RadialGradientBrush>
         </Ellipse.Fill>
       </Ellipse>
+      <Ellipse x:Name="PcControlIndicator" Width="10" Height="10"
+               Canvas.Left="61" Canvas.Top="16" Fill="#39E58C"
+               Stroke="#0B1115" StrokeThickness="2"
+               Visibility="Collapsed" IsHitTestVisible="False"
+               ToolTip="PC Control enabled"/>
       <Ellipse x:Name="OrbDepth" Width="43" Height="43" Canvas.Left="24" Canvas.Top="25"
                IsHitTestVisible="False">
         <Ellipse.Fill>

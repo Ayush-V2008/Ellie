@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -38,9 +39,11 @@ public partial class OrbPopupWindow : Window
     private readonly DispatcherTimer _collapsePanelTimer;
     private readonly DispatcherTimer _countdownTimer;
     private readonly DispatcherTimer _transcriptReviewTimer;
+    private readonly DispatcherTimer _controlStateTimer;
     private readonly ContentWindow _contentWindow;
     private readonly List<string> _typedHistory = [];
     private readonly string _settingsPath;
+    private readonly ControlStateStore _controlStateStore;
     private readonly SolidColorBrush _orbBrush = new(Color.FromRgb(57, 229, 140));
     private readonly SolidColorBrush _rimBrush = new(Color.FromArgb(78, 238, 255, 249));
     private readonly SolidColorBrush _statusBrush = new(Color.FromRgb(57, 229, 140));
@@ -68,6 +71,7 @@ public partial class OrbPopupWindow : Window
     private bool _transcriptReviewEditing;
     private bool _settingInputText;
     private bool _replaceTranscriptOnNextKey;
+    private bool _controlStateReadFailureReported;
     private PopupPanelSide _panelSide = PopupPanelSide.Right;
     private bool _dragCandidate;
     private bool _typedInputHotkeyRegistered;
@@ -101,6 +105,8 @@ public partial class OrbPopupWindow : Window
         _contentWindow.AutoClosed += () => ContentAutoClosed?.Invoke();
         LocationChanged += (_, _) => UpdateContentWindowAnchor();
         _settingsPath = PopupPlacementSettings.FindSettingsPath();
+        _controlStateStore = new ControlStateStore(
+            Path.Combine(Path.GetDirectoryName(_settingsPath)!, "data", "control_state.json"));
         _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);
         PanelPopup.PlacementTarget = OrbSurface;
         PanelPopup.CustomPopupPlacementCallback = PanelPopup_CustomPopupPlacementCallback;
@@ -149,12 +155,27 @@ public partial class OrbPopupWindow : Window
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
         _transcriptReviewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _transcriptReviewTimer.Tick += (_, _) => UpdateTranscriptReview();
+        _controlStateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _controlStateTimer.Tick += (_, _) => RefreshControlIndicator();
         Loaded += (_, _) =>
         {
+            RefreshControlIndicator();
             UpdateWorkArea();
             PositionOrbFromAnchor();
             UpdateContentWindowAnchor();
             StartAnimations();
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+            {
+                RefreshControlIndicator();
+                _controlStateTimer.Start();
+            }
+            else
+            {
+                _controlStateTimer.Stop();
+            }
         };
         SourceInitialized += (_, _) =>
         {
@@ -277,10 +298,28 @@ public partial class OrbPopupWindow : Window
         _collapsePanelTimer.Stop();
         _countdownTimer.Stop();
         _transcriptReviewTimer.Stop();
+        _controlStateTimer.Stop();
         if (_typedInputHotkeyRegistered)
             UnregisterHotKey(new WindowInteropHelper(this).Handle, TypedInputHotkeyId);
         _contentWindow.Close();
         base.OnClosed(e);
+    }
+
+    private void RefreshControlIndicator()
+    {
+        try
+        {
+            PcControlIndicator.Visibility = ControlStateStore.IsIndicatorVisible(
+                _controlStateStore.Read()) ? Visibility.Visible : Visibility.Collapsed;
+            _controlStateReadFailureReported = false;
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            if (!_controlStateReadFailureReported)
+                Console.Error.WriteLine($"Could not read PC Control state for orb: {ex.Message}");
+            _controlStateReadFailureReported = true;
+        }
     }
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)

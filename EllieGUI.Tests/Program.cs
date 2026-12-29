@@ -4,7 +4,9 @@ var tests = new (string Name, Action Run)[]
 {
     ("parses valid lines and rejects malformed entries", ParseLines),
     ("filters by message text, role, and source", FiltersEntries),
-    ("reads only complete appended lines", ReadsAppendedLines)
+    ("reads only complete appended lines", ReadsAppendedLines),
+    ("writes UI toggle state and reflects voice changes", ReadsExternalControlChanges),
+    ("shows the orb indicator only while enabled", ShowsIndicatorOnlyWhenEnabled)
 };
 
 foreach (var (name, run) in tests)
@@ -67,6 +69,60 @@ static void ReadsAppendedLines()
     {
         File.Delete(path);
     }
+}
+
+static void ReadsExternalControlChanges()
+{
+    var directory = CreateTestDirectory();
+    try
+    {
+        var path = Path.Combine(directory, "control_state.json");
+        var store = new ControlStateStore(path);
+        Assert(!store.Read().Enabled, "missing state should default to off");
+
+        var written = store.WriteFromUi(true);
+        using (var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            var root = document.RootElement;
+            Assert(root.GetProperty("enabled").GetBoolean(), "toggle did not write enabled state");
+            Assert(root.GetProperty("changed_by").GetString() == "ui", "toggle writer was not marked UI");
+            Assert(root.GetProperty("ts").ValueKind == System.Text.Json.JsonValueKind.String,
+                "toggle timestamp was not written");
+        }
+        Assert(written.Enabled && store.Read().ChangedBy == "ui", "UI state was not readable");
+        store.WriteFromUi(false);
+        Assert(!store.Read().Enabled && store.Read().ChangedBy == "ui",
+            "toggle did not write the disabled state");
+
+        File.WriteAllText(path,
+            """{"enabled":false,"changed_by":"voice","ts":"2026-12-29T12:30:00Z"}""");
+        var external = store.Read();
+        Assert(!external.Enabled && external.ChangedBy == "voice",
+            "external voice change was not reflected");
+    }
+    finally
+    {
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
+static void ShowsIndicatorOnlyWhenEnabled()
+{
+    Assert(!ControlStateStore.IsIndicatorVisible(ControlStateStore.Disabled),
+        "indicator should be hidden by default");
+    Assert(ControlStateStore.IsIndicatorVisible(
+            new ControlState(true, "voice", DateTimeOffset.UtcNow)),
+        "indicator should show when enabled");
+    Assert(!ControlStateStore.IsIndicatorVisible(
+            new ControlState(false, "voice", DateTimeOffset.UtcNow)),
+        "indicator should hide when disabled");
+}
+
+static string CreateTestDirectory()
+{
+    var directory = Path.Combine(Path.GetTempPath(), $"ellie-control-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(directory);
+    return directory;
 }
 
 static void Assert(bool condition, string message)

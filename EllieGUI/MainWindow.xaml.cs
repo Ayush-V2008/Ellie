@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -40,11 +41,14 @@ public partial class MainWindow : Window
     private const double BackendRestartHandoffTimeoutSeconds = 300;
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
+    private readonly DispatcherTimer _controlStateTimer;
     private readonly Stopwatch _bootClock = new();
     private readonly Stopwatch _restartHandoffClock = new();
     private readonly List<Line> _waveLines = [];
     private readonly string _repositoryRoot;
+    private readonly ControlStateStore _controlStateStore;
     private Process? _backendProcess;
+    private ControlState _controlState = ControlStateStore.Disabled;
     private int _backendPid;
     private int _healthFailures;
     private int _restartAttempts;
@@ -78,6 +82,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         _repositoryRoot = FindRepositoryRoot();
         HistoryView.HistoryFilePath = IOPath.Combine(_repositoryRoot, "data", "chat_history.jsonl");
+        _controlStateStore = new ControlStateStore(
+            IOPath.Combine(_repositoryRoot, "data", "control_state.json"));
         PanelPositionSelector.SelectedItem = PanelPositionSelector.Items
             .Cast<ComboBoxItem>()
             .First(item => string.Equals(
@@ -89,8 +95,12 @@ public partial class MainWindow : Window
         _bootTimer.Tick += BootTimer_Tick;
         _backendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _backendTimer.Tick += BackendTimer_Tick;
+        _controlStateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _controlStateTimer.Tick += ControlStateTimer_Tick;
         Loaded += (_, _) =>
         {
+            RefreshControlState();
+            _controlStateTimer.Start();
             _backendTimer.Start();
             StartBoot(startEllieOnLoad);
         };
@@ -98,6 +108,7 @@ public partial class MainWindow : Window
         {
             _bootTimer.Stop();
             _backendTimer.Stop();
+            _controlStateTimer.Stop();
             _backendProcess?.Dispose();
         };
         CreateWaveLines();
@@ -141,6 +152,44 @@ public partial class MainWindow : Window
     }
 
     private void Boot_Click(object sender, RoutedEventArgs e) => StartBoot();
+
+    private void PcControlToggle_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            ApplyControlState(_controlStateStore.WriteFromUi(PcControlToggle.IsChecked == true));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ApplyControlState(_controlState);
+            PcControlStatus.Text = $"Could not save PC Control state: {ex.Message}";
+        }
+    }
+
+    private void ControlStateTimer_Tick(object? sender, EventArgs e) => RefreshControlState();
+
+    private void RefreshControlState()
+    {
+        try
+        {
+            ApplyControlState(_controlStateStore.Read());
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            PcControlStatus.Text = $"Could not read PC Control state: {ex.Message}";
+        }
+    }
+
+    private void ApplyControlState(ControlState state)
+    {
+        _controlState = state;
+        PcControlToggle.IsChecked = state.Enabled;
+        PcControlToggle.Content = state.Enabled ? "PC CONTROL · ON" : "PC CONTROL · OFF";
+        PcControlStatus.Text = state.Enabled
+            ? state.ChangedBy == "voice" ? "Enabled by voice" : "Enabled"
+            : state.ChangedBy == "voice" ? "Disabled by voice" : "Off · UI and voice actions disabled";
+    }
 
     private void StartBoot(bool explicitStartup = false)
     {
