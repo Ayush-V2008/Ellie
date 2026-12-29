@@ -47,15 +47,40 @@ class MoodArtTests(unittest.TestCase):
             previous = art
         self.assertGreater(len(seen), 1)
 
-    def test_animation_frames_cycle_for_each_mood(self):
-        for mood in ("playful", "proud", "caring", "sleepy", "annoyed"):
-            with self.subTest(mood=mood):
-                frames = mood_art.animation_frames_for_mood(mood)
-                self.assertGreaterEqual(len(frames), 2)
-                art = mood_art.pick_mood_art(mood)
-                display = mood_art.display_frames_for_mood(mood, art)
-                self.assertEqual(display[0], art)
-                self.assertEqual(display[1:], frames)
+    def test_animation_frames_are_tiny_variations_of_same_design(self):
+        self.assertEqual(mood_art.ANIMATION_INTERVAL_MS, 900)
+        for mood, variants in mood_art.MOOD_VARIANTS.items():
+            for base in variants:
+                with self.subTest(mood=mood, art=base):
+                    frames = mood_art.display_frames_for_mood(mood, base)
+                    if not frames:
+                        continue
+                    self.assertGreaterEqual(len(frames), 2)
+                    self.assertEqual(frames[0], base)
+                    base_lines = base.splitlines()
+                    for frame in frames[1:]:
+                        self.assertNotEqual(frame, base)
+                        frame_lines = frame.splitlines()
+                        self.assertEqual(len(frame_lines), len(base_lines))
+                        for line, base_line in zip(frame_lines, base_lines):
+                            self.assertEqual(len(line), len(base_line))
+
+    def test_mismatched_library_animation_shows_static(self):
+        # Proud sparkle has no '*' to twinkle, so it stays static instead of
+        # swapping to the unrelated standalone library sparkle design.
+        static_art = "  .---.\n | WIN |\n  '---'"
+        self.assertEqual(mood_art.display_frames_for_mood("proud", static_art), [])
+        playful = "  (o^.^o)\n   /|\\"
+        frames = mood_art.display_frames_for_mood("playful", playful)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0], playful)
+        self.assertEqual(frames[1], "  (-^.^-)\n   /|\\")
+        library_frames = {
+            frame
+            for animation in mood_art.ANIMATIONS.values()
+            for frame in animation
+        }
+        self.assertNotIn(frames[1], library_frames)
 
     def test_fallback_to_old_art_when_library_import_fails(self):
         try:
@@ -68,11 +93,16 @@ class MoodArtTests(unittest.TestCase):
                 self.assertEqual(
                     mood_art.MOOD_ART["proud"], mood_art._FALLBACK_MOOD_ART["proud"]
                 )
-                self.assertEqual(mood_art.animation_frames_for_mood("sleepy"), [])
+                self.assertEqual(mood_art.ANIMATIONS, {})
                 self.assertEqual(
                     mood_art.pick_mood_art("sleepy"),
                     mood_art._FALLBACK_MOOD_ART["sleepy"],
                 )
+                frames = mood_art.display_frames_for_mood(
+                    "sleepy", mood_art._FALLBACK_MOOD_ART["sleepy"]
+                )
+                self.assertTrue(frames)
+                self.assertEqual(frames[0], mood_art._FALLBACK_MOOD_ART["sleepy"])
         finally:
             importlib.reload(mood_art)
 

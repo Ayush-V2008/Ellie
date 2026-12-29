@@ -110,12 +110,35 @@ class OllamaChat:
         log.warning("Qwen could not produce an English-only reply.")
         return "That came out in Hindi. Ask me again."
 
+    def generate_art(
+        self,
+        prompt: str,
+        *,
+        system: str,
+        timeout: float | None = None,
+        max_output_tokens: int = 300,
+    ) -> str:
+        """One raw-art completion from Qwen that keeps the exact ASCII spacing."""
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ]
+        return self._send(
+            messages,
+            temperature=0.9,
+            num_predict=max_output_tokens,
+            clean=False,
+            timeout=timeout,
+        )
+
     def _send(
         self,
         messages: list[dict[str, str]],
         *,
         temperature: float = 0.9,
         num_predict: int = 120,
+        clean: bool = True,
+        timeout: float | None = None,
     ) -> str:
         payload = {
             "model": self.model,
@@ -133,7 +156,9 @@ class OllamaChat:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(
+                request, timeout=self.timeout if timeout is None else timeout
+            ) as response:
                 raw = response.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -155,7 +180,10 @@ class OllamaChat:
             raise OllamaError("unexpected response shape")
         message = data.get("message")
         content = message.get("content") if isinstance(message, dict) else data.get("response")
-        reply = _clean_reply(str(content or ""))
-        if not reply:
+        if clean:
+            reply = _clean_reply(str(content or ""))
+        else:
+            reply = str(content or "").strip("\n")
+        if not reply.strip():
             raise OllamaError("empty reply")
         return reply

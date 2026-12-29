@@ -43,3 +43,7 @@ training/piper/run/train_exitcode.txt
 training/piper/run/watchdog_pid.txt
 training/piper/run/training_run_cmd.cmd
 training/piper/base/download_*.log
+
+# Runtime art collection (pinned/praised portraits)
+ellie_art_collection.json
+ellie_art_collection.json.tmp

@@ -379,6 +379,52 @@ class GeminiChat:
         self._history.append({"role": "model", "text": reply})
         return reply
 
+    def generate_art(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str,
+        max_output_tokens: int = 400,
+        temperature: float = 0.9,
+    ) -> str:
+        """One raw-art completion that does not touch chat history."""
+        if not self.is_configured:
+            raise GeminiNotConfiguredError(self._missing_key_message())
+        try:
+            _has_internet()
+        except OSError as exc:
+            detail = sanitize_secret(f"{type(exc).__name__}: {exc}", self._api_key)
+            raise GeminiNetworkError(
+                f"Gemini API error: no internet connection ({detail})",
+                spoken="Gemini API error. Can't reach Gemini, no internet connection.",
+            ) from exc
+        client = self._get_client()
+        try:
+            from google.genai import types
+        except Exception as exc:
+            raise GeminiNotConfiguredError("The google-genai package is not installed.") from exc
+        log.info("Gemini art request (%s)", self._model_name)
+        try:
+            response = client.models.generate_content(
+                model=self._model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    max_output_tokens=max_output_tokens,
+                    temperature=temperature,
+                ),
+            )
+            raw_text = getattr(response, "text", None)
+        except Exception as exc:
+            error = self._error_from_exception(exc)
+            log.error("Gemini art request failed: %s", str(error))
+            raise error from exc
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            message = "Gemini API error: the model returned an empty art response."
+            log.error(message)
+            raise GeminiRequestError(message)
+        return raw_text
+
     def chat_with_image(
         self,
         user_text: str,

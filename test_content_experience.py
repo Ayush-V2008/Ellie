@@ -1,13 +1,34 @@
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
+import art_generator
 import assistant
 import mood_art
 
 
-class MoodContextAndPraiseTests(unittest.TestCase):
+class ArtTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_collection = art_generator.ART_COLLECTION_PATH
+        art_generator.ART_COLLECTION_PATH = Path(self._tmp.name) / "ellie_art_collection.json"
+        super().setUp()
+
     def tearDown(self):
-        mood_art.set_current_art("playful", mood_art.MOOD_ART["playful"], visible=False)
+        art_generator.ART_COLLECTION_PATH = self._old_collection
+        self._tmp.cleanup()
+        mood_art.set_current_art(
+            "playful",
+            mood_art.MOOD_ART["playful"],
+            visible=False,
+            generated=False,
+            saveable=True,
+        )
+        super().tearDown()
+
+
+class MoodContextAndPraiseTests(ArtTestCase):
 
     def test_context_line_carries_current_mood_art_and_capability(self):
         mood_art.set_current_art("proud", mood_art.MOOD_ART["proud"], visible=True)
@@ -55,9 +76,10 @@ class MoodContextAndPraiseTests(unittest.TestCase):
         args, kwargs = instance.hud.show_content_text.call_args
         art = args[0]
         self.assertIn(art, mood_art.MOOD_VARIANTS["proud"])
-        self.assertEqual(kwargs["frames"][0], art)
-        self.assertEqual(kwargs["frames"][1:], mood_art.animation_frames_for_mood("proud"))
-        self.assertEqual(kwargs["interval_ms"], mood_art.ANIMATION_INTERVAL_MS)
+        self.assertEqual(
+            kwargs["frames"], mood_art.display_frames_for_mood("proud", art)
+        )
+        self.assertEqual(kwargs["interval_ms"], 900)
         self.assertIn("Current mood: proud", mood_art.current_art_context_line())
 
     def test_praise_closes_art_locally_with_proud_line(self):
@@ -141,21 +163,52 @@ class MoodContextAndPraiseTests(unittest.TestCase):
         )
 
 
-class LocalContentCommandTests(unittest.TestCase):
+class LocalContentCommandTests(ArtTestCase):
     def make_assistant(self):
         instance = object.__new__(assistant.EllieAssistant)
         instance.hud = Mock()
         instance._art_visible = False
         instance._art_pinned = False
+        instance._art_draw_lock = __import__("threading").Lock()
+        instance._art_draw_seq = 0
         return instance
 
-    def test_draw_intent_routes_locally_through_mood_art(self):
+    def test_draw_intent_shows_placeholder_and_generates_async(self):
         instance = self.make_assistant()
-        reply = instance._maybe_handle_local_content_intent("draw something cute")
-        self.assertIsNotNone(reply)
+        with patch.object(assistant.threading, "Thread") as thread_cls:
+            reply = instance._maybe_handle_local_content_intent("draw something cute")
+        self.assertEqual(reply, assistant._ART_DRAW_REPLY)
         self.assertTrue(instance._art_visible)
-        instance.hud.show_content_text.assert_called_once()
+        instance.hud.show_content_text.assert_called_once_with(
+            mood_art.DRAWING_PLACEHOLDER
+        )
+        thread_cls.return_value.start.assert_called_once()
+        snapshot = mood_art.current_art_snapshot()
+        self.assertFalse(snapshot["saveable"])
         self.assertIsNone(instance._maybe_handle_local_content_intent("tell me a joke"))
+
+    def test_worker_shows_generated_art_static_and_pin_saves_collection(self):
+        instance = self.make_assistant()
+        with patch.object(assistant.threading, "Thread") as thread_cls:
+            instance._maybe_handle_local_content_intent("draw a cat")
+        seq, mood, topic = thread_cls.call_args.kwargs["args"]
+        generated = " /\\_/\\\n( o.o )\n > ^ <"
+        instance._generate_self_art_sync = Mock(
+            return_value=(generated, "gemini_generated")
+        )
+        instance._self_art_worker(seq, mood, topic)
+        self.assertEqual(mood, "playful")
+        self.assertEqual(topic, "cat")
+        instance.hud.show_content_text.assert_called_with(generated)
+        snapshot = mood_art.current_art_snapshot()
+        self.assertTrue(snapshot["generated"])
+        self.assertTrue(snapshot["saveable"])
+        instance.handle_content_state_event("content_pin", True)
+        saved = art_generator.load_art_collection()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["mood"], "playful")
+        self.assertEqual(saved[0]["art"], generated)
+        self.assertTrue(saved[0]["date"])
 
     def test_close_content_window_is_local_for_expected_phrases(self):
         for phrase in (
@@ -180,7 +233,10 @@ class LocalContentCommandTests(unittest.TestCase):
         instance.hud.show_content_text.assert_called_once()
         args, kwargs = instance.hud.show_content_text.call_args
         self.assertIn(args[0], mood_art.MOOD_VARIANTS["sleepy"])
-        self.assertEqual(kwargs["frames"][1:], mood_art.animation_frames_for_mood("sleepy"))
+        self.assertEqual(
+            kwargs["frames"], mood_art.display_frames_for_mood("sleepy", args[0])
+        )
+        self.assertEqual(kwargs["interval_ms"], 900)
         self.assertTrue(instance._art_visible)
         message, ok = instance._local_close_content()
         self.assertTrue(ok)
@@ -188,7 +244,7 @@ class LocalContentCommandTests(unittest.TestCase):
         self.assertFalse(instance._art_visible)
 
 
-class ChatContextInjectionTests(unittest.TestCase):
+class ChatContextInjectionTests(ArtTestCase):
     def test_gemini_and_local_chat_prompts_include_art_context(self):
         from gemini_client import GeminiChat
         from local_chat import OllamaChat

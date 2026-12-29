@@ -24,7 +24,8 @@ _ANIMATION_FOR_MOOD = {
     "sleepy": "sleep",
     "annoyed": "blink",
 }
-ANIMATION_INTERVAL_MS = 650
+ANIMATION_INTERVAL_MS = 900
+DRAWING_PLACEHOLDER = "   .-.\n  ( .. )\n   /|\\\n drawing..."
 
 try:
     import ascii_library as _library
@@ -81,18 +82,77 @@ def animation_name_for_mood(mood: str) -> str | None:
     return None
 
 
-def animation_frames_for_mood(mood: str) -> list[str]:
-    """Return the animation frames for a mood (empty when library is unavailable)."""
-    name = animation_name_for_mood(mood)
-    return list(ANIMATIONS[name]) if name else []
+def _frames_match_base(art: str, frames: list[str]) -> bool:
+    """True only when every library frame is a tiny variation of the same portrait."""
+    base_lines = art.splitlines()
+    if not base_lines or not frames:
+        return False
+    total = sum(len(line) for line in base_lines)
+    if total <= 0:
+        return False
+    for frame in frames:
+        frame_lines = frame.splitlines()
+        if len(frame_lines) != len(base_lines):
+            return False
+        if any(len(a) != len(b) for a, b in zip(frame_lines, base_lines)):
+            return False
+        same = sum(
+            left_char == right_char
+            for left_line, right_line in zip(base_lines, frame_lines)
+            for left_char, right_char in zip(left_line, right_line)
+        )
+        if same / total < 0.7:
+            return False
+    return True
+
+
+def _subtle_variation(name: str, art: str) -> str | None:
+    """Create one tiny same-design variation (blink, breathe, twinkle, wave)."""
+    if name == "blink":
+        if len(re.findall(r"[oO0]", art)) >= 2:
+            return re.sub(r"[oO0]", "-", art)
+        if len(re.findall(r"\^", art)) >= 2:
+            return re.sub(r"\^", "-", art)
+        return None
+    if name == "wave":
+        if "\\o/" in art:
+            return art.replace("\\o/", "/o\\")
+        return None
+    if name == "sleep":
+        if re.search(r"[zZ]", art):
+            return re.sub(r"[zZ]", lambda m: "Z" if m.group(0).islower() else "z", art)
+        return None
+    if name == "sparkle":
+        if "*" in art:
+            return art.replace("*", "+")
+        return None
+    return None
+
+
+def animation_frames_for_mood(mood: str, art: str | None = None) -> list[str]:
+    """Return frames for one portrait; never swaps to a different design."""
+    base = art if art is not None else MOOD_ART.get(mood, "")
+    if not base:
+        return []
+    name = _ANIMATION_FOR_MOOD.get(mood) or ""
+    library_frames = ANIMATIONS.get(name, [])
+    if library_frames and _frames_match_base(base, library_frames):
+        return [base, *library_frames]
+    variant = _subtle_variation(name, base)
+    if variant and variant != base:
+        return [base, variant]
+    # No matching tiny variation: show the portrait static.
+    return [base]
 
 
 def display_frames_for_mood(mood: str, art: str) -> list[str]:
-    """Frames the content window cycles: chosen portrait plus its mood animation."""
-    animation = animation_frames_for_mood(mood)
-    if not animation:
+    """Frames for the content window: empty means show the portrait static."""
+    frames = animation_frames_for_mood(mood, art)
+    if len(frames) <= 1:
         return []
-    return [art, *animation]
+    if frames[0] != art:
+        frames = [art, *frames]
+    return frames
 
 _CARE_RE = re.compile(
     r"\b(?:sad|stressed|overwhelmed|anxious|lonely|hurt|worried|scared|rough day|"
@@ -144,19 +204,41 @@ def mood_art_for(user_text: str, reply: str, *, now: datetime | None = None) -> 
 _current_mood = "playful"
 _current_art = MOOD_ART["playful"]
 _current_visible = False
+_current_art_generated = False
+_current_art_saveable = True
 
 
-def set_current_art(mood: str, art: str, *, visible: bool = True) -> None:
+def set_current_art(
+    mood: str,
+    art: str,
+    *,
+    visible: bool = True,
+    generated: bool = False,
+    saveable: bool = True,
+) -> None:
     """Record the latest portrait so chat context knows what Ellie drew."""
     global _current_mood, _current_art, _current_visible
+    global _current_art_generated, _current_art_saveable
     _current_mood = mood if mood in MOOD_ART else "playful"
     _current_art = art or MOOD_ART[_current_mood]
     _current_visible = bool(visible)
+    _current_art_generated = bool(generated)
+    _current_art_saveable = bool(saveable)
 
 
 def set_current_visible(visible: bool) -> None:
     global _current_visible
     _current_visible = bool(visible)
+
+
+def current_art_snapshot() -> dict[str, object]:
+    return {
+        "mood": _current_mood,
+        "art": _current_art,
+        "visible": _current_visible,
+        "generated": _current_art_generated,
+        "saveable": _current_art_saveable,
+    }
 
 
 def current_art_context_line() -> str:

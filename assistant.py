@@ -27,6 +27,7 @@ from typing import Callable
 
 import numpy as np
 
+import art_generator
 import config
 import model_control
 import popup_debug
@@ -111,6 +112,8 @@ _COMPLEX_QUESTION_RE = re.compile(
 )
 _VERIFY_HISTORY_LOCK = threading.Lock()
 _TRANSCRIPT_REVIEW_SECONDS = 5.0
+_ART_TIMEOUT_SECONDS = 15.0
+_ART_DRAW_REPLY = "Give me a second, drawing..."
 _ART_PRAISE_REPLY = "Heh, I knew you'd like it. I've got good taste."
 _CLOSE_CONTENT_RE = re.compile(
     r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
@@ -277,6 +280,8 @@ class EllieAssistant:
         self.listener: AudioListener | None = None
         self._art_visible = False
         self._art_pinned = False
+        self._art_draw_lock = threading.Lock()
+        self._art_draw_seq = 0
 
         self._events: "queue.Queue[tuple]" = queue.Queue()
         self._gen_lock = threading.Lock()
@@ -773,15 +778,42 @@ class EllieAssistant:
         )
 
     # ------------------------------------------------------------ content window
+    def _art_lock(self) -> threading.Lock:
+        lock = getattr(self, "_art_draw_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._art_draw_lock = lock
+        return lock
+
+    def _next_art_draw_seq(self) -> int:
+        with self._art_lock():
+            seq = int(getattr(self, "_art_draw_seq", 0)) + 1
+            self._art_draw_seq = seq
+            return seq
+
+    def _invalidate_art_draw(self) -> None:
+        self._next_art_draw_seq()
+
+    def _is_current_art_draw(self, seq: int) -> bool:
+        with self._art_lock():
+            return int(getattr(self, "_art_draw_seq", 0)) == seq
+
+    def _is_shutting_down(self) -> bool:
+        shutdown = getattr(self, "_shutdown", None)
+        return bool(shutdown is not None and shutdown.is_set())
+
     def _show_mood_art(self, user_text: str, reply: str) -> None:
         # Pinned content is never replaced, even if a newer portrait is requested.
         if getattr(self, "_art_pinned", False):
             return
+        self._invalidate_art_draw()
         mood = classify_mood(user_text, reply)
         art = mood_art.pick_mood_art(mood)
         frames = mood_art.display_frames_for_mood(mood, art)
         self._art_visible = True
-        mood_art.set_current_art(mood, art, visible=True)
+        mood_art.set_current_art(
+            mood, art, visible=True, generated=False, saveable=True
+        )
         log.info("ART_SHOW mood=%s source=reply", mood)
         self.hud.show_content_text(
             art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
@@ -790,18 +822,183 @@ class EllieAssistant:
     def _local_draw_art(self, text: str) -> tuple[str, bool]:
         if getattr(self, "_art_pinned", False):
             return "Your picture is pinned, so I left it up.", True
+        self._invalidate_art_draw()
         mood = classify_mood(text, "")
         art = mood_art.pick_mood_art(mood)
         frames = mood_art.display_frames_for_mood(mood, art)
         self._art_visible = True
-        mood_art.set_current_art(mood, art, visible=True)
+        mood_art.set_current_art(
+            mood, art, visible=True, generated=False, saveable=True
+        )
         log.info("ART_SHOW mood=%s source=draw", mood)
         self.hud.show_content_text(
             art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
         )
         return "There, drew you a fresh one. Don't stare too long.", True
 
+    def _start_self_draw(self, text: str) -> str:
+        """Show a placeholder at once and generate Ellie's own portrait in background."""
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up."
+        mood = classify_mood(text, "")
+        topic = art_generator.extract_draw_topic(text)
+        self._invalidate_art_draw()
+        with self._art_lock():
+            seq = int(getattr(self, "_art_draw_seq", 0)) + 1
+            self._art_draw_seq = seq
+        self._art_visible = True
+        mood_art.set_current_art(
+            mood,
+            mood_art.DRAWING_PLACEHOLDER,
+            visible=True,
+            generated=False,
+            saveable=False,
+        )
+        log.info("ART_DRAW_START mood=%s topic=%r", mood, topic)
+        self.hud.show_content_text(mood_art.DRAWING_PLACEHOLDER)
+        worker = threading.Thread(
+            target=self._self_art_worker,
+            args=(seq, mood, topic),
+            name="ellie-art",
+            daemon=True,
+        )
+        worker.start()
+        return _ART_DRAW_REPLY
+
+    def _self_art_worker(self, seq: int, mood: str, topic: str) -> None:
+        try:
+            art, source = self._generate_self_art_sync(mood, topic)
+        except Exception:
+            log.exception("ART_GEN worker failed; using library art")
+            art, source = None, "library_fallback"
+        if self._is_shutting_down() or not self._is_current_art_draw(seq):
+            log.info("ART_GEN discarded stale result (seq=%s source=%s)", seq, source)
+            return
+        if getattr(self, "_art_pinned", False) or not getattr(self, "_art_visible", False):
+            log.info(
+                "ART_GEN discarded hidden/pinned result (pinned=%s visible=%s)",
+                getattr(self, "_art_pinned", False),
+                getattr(self, "_art_visible", False),
+            )
+            return
+        if art:
+            self._art_visible = True
+            mood_art.set_current_art(
+                mood, art, visible=True, generated=True, saveable=True
+            )
+            log.info("ART_GENERATED source=%s mood=%s", source, mood)
+            # Generated art is shown static: no animation frames.
+            self.hud.show_content_text(art)
+            return
+        fallback = mood_art.pick_mood_art(mood)
+        frames = mood_art.display_frames_for_mood(mood, fallback)
+        self._art_visible = True
+        mood_art.set_current_art(
+            mood, fallback, visible=True, generated=False, saveable=True
+        )
+        log.info("ART_FALLBACK mood=%s source=%s", mood, source)
+        self.hud.show_content_text(
+            fallback, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
+        )
+
+    @staticmethod
+    def _run_with_timeout(fn: Callable[[], str], timeout: float) -> str:
+        result: "queue.Queue[tuple[bool, object]]" = queue.Queue(maxsize=1)
+
+        def runner() -> None:
+            try:
+                result.put((True, fn()))
+            except Exception as exc:  # noqa: BLE001
+                result.put((False, exc))
+
+        thread = threading.Thread(target=runner, name="ellie-art-call", daemon=True)
+        thread.start()
+        try:
+            ok, value = result.get(timeout=max(0.05, float(timeout)))
+        except queue.Empty as exc:
+            raise TimeoutError(f"art model timed out after {timeout:.1f}s") from exc
+        if ok:
+            return str(value)
+        raise value  # type: ignore[misc]
+
+    def _ask_art_model(self, brain: str, prompt: str, timeout: float) -> str:
+        if brain == "qwen":
+            return self._run_with_timeout(lambda: self._qwen_art_call(prompt, timeout), timeout)
+        return self._run_with_timeout(
+            lambda: self.chat.generate_art(
+                prompt,
+                system_instruction=art_generator.ART_SYSTEM_PROMPT,
+            ),
+            timeout,
+        )
+
+    def _qwen_art_call(self, prompt: str, timeout: float) -> str:
+        tts = getattr(self, "tts", None)
+        acquire = getattr(tts, "acquire_vram", None)
+        release = getattr(tts, "release_vram", None)
+        if callable(acquire):
+            try:
+                acquire("qwen")
+            except Exception:  # noqa: BLE001
+                log.debug("Could not yield VRAM for Qwen art", exc_info=True)
+        try:
+            return self.local_chat.generate_art(
+                prompt,
+                system=art_generator.ART_SYSTEM_PROMPT,
+                timeout=timeout,
+            )
+        finally:
+            if callable(release):
+                try:
+                    release("qwen")
+                except Exception:  # noqa: BLE001
+                    log.debug("Could not release VRAM after Qwen art", exc_info=True)
+
+    def _generate_self_art_sync(self, mood: str, topic: str) -> tuple[str | None, str]:
+        """Ask the current brain for art; validate, retry once, then fall back."""
+        deadline = time.monotonic() + _ART_TIMEOUT_SECONDS
+        examples = art_generator.examples_for_mood(mood)
+        prompt = art_generator.build_art_prompt(mood, topic, examples)
+        mode = model_control.get_mode()
+        brains = ["qwen"] if mode == "qwen" else ["gemini", "qwen"]
+        brain_index = 0
+        attempts = 0
+        last_error = "invalid art"
+        while attempts < 2 and brain_index < len(brains):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.warning("ART_GEN timeout after %.1fs", _ART_TIMEOUT_SECONDS)
+                last_error = "timeout"
+                break
+            brain = brains[brain_index]
+            try:
+                raw = self._ask_art_model(brain, prompt, remaining)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("ART_GEN brain=%s request failed: %s", brain, exc)
+                last_error = str(exc)
+                brain_index += 1
+                continue
+            valid, cleaned, reason = art_generator.validate_art(raw)
+            if valid:
+                return cleaned, f"{brain}_generated"
+            attempts += 1
+            last_error = reason
+            log.warning(
+                "ART_GEN invalid attempt=%d brain=%s reason=%s raw=%r",
+                attempts,
+                brain,
+                reason,
+                str(raw)[:200],
+            )
+            if attempts < 2:
+                prompt = art_generator.build_art_prompt(
+                    mood, topic, examples, error=reason
+                )
+        log.info("ART_GEN fallback to library (reason=%s)", last_error)
+        return None, "library_fallback"
+
     def _local_close_content(self) -> tuple[str, bool]:
+        self._invalidate_art_draw()
         self._art_visible = False
         self._art_pinned = False
         mood_art.set_current_visible(False)
@@ -809,15 +1006,34 @@ class EllieAssistant:
         return "Closed my content window.", True
 
     def _maybe_handle_local_content_intent(self, text: str) -> str | None:
-        """Handle draw / close-content locally without calling a model."""
+        """Handle draw / close-content locally without calling a chat model."""
         flat = " ".join((text or "").lower().split())
         if _CLOSE_CONTENT_RE.fullmatch(flat):
             reply, _ = self._local_close_content()
             return reply
         if _DRAW_RE.fullmatch(flat):
-            reply, _ = self._local_draw_art(text)
-            return reply
+            return self._start_self_draw(text)
         return None
+
+    def _save_current_art_to_collection(self, reason: str) -> None:
+        snapshot = mood_art.current_art_snapshot()
+        if not snapshot.get("saveable"):
+            return
+        art = str(snapshot.get("art") or "")
+        if not art.strip():
+            return
+        try:
+            saved = art_generator.save_art_to_collection(
+                str(snapshot.get("mood") or "playful"), art
+            )
+            if saved:
+                log.info(
+                    "ART_COLLECTION_SAVED reason=%s mood=%s",
+                    reason,
+                    snapshot.get("mood"),
+                )
+        except Exception:  # noqa: BLE001
+            log.exception("Could not save art collection entry (%s)", reason)
 
     def _maybe_handle_art_praise(self, text: str) -> str | None:
         if not getattr(self, "_art_visible", False):
@@ -828,6 +1044,8 @@ class EllieAssistant:
         if not is_praise_for_art(text):
             return None
         log.info("ART_PRAISE_DISMISS text=%r", text)
+        self._save_current_art_to_collection("praise")
+        self._invalidate_art_draw()
         self._art_visible = False
         mood_art.set_current_visible(False)
         self.hud.dismiss_content()
@@ -837,12 +1055,16 @@ class EllieAssistant:
         """Keep Python's art state in sync with the WPF content window."""
         if event == "content_pin":
             self._art_pinned = bool(value)
+            self._invalidate_art_draw()
+            if self._art_pinned:
+                self._save_current_art_to_collection("pin")
             log.info("ART_STATE pin=%s", self._art_pinned)
         elif event == "content_shown":
             self._art_visible = True
             mood_art.set_current_visible(True)
             log.info("ART_STATE visible=True")
         elif event == "content_closed":
+            self._invalidate_art_draw()
             self._art_pinned = False
             self._art_visible = False
             mood_art.set_current_visible(False)
