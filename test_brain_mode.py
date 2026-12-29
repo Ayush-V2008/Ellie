@@ -45,6 +45,9 @@ class GeminiFallbackTests(unittest.TestCase):
             add_turn=Mock(),
         )
         instance.local_chat = SimpleNamespace(chat=Mock(return_value="Qwen's fallback reply."))
+        instance.memory = SimpleNamespace(
+            handle_command=Mock(return_value=(False, "")), record_turn=Mock()
+        )
         instance._speak_reply = Mock()
 
         with (
@@ -54,7 +57,9 @@ class GeminiFallbackTests(unittest.TestCase):
             patch.object(assistant.popup_debug, "event"),
             self.assertLogs("assistant", level="WARNING") as captured,
         ):
-            instance._process_utterance(1, object())
+            instance._process_utterance(
+                1, None, typed_text="Tell me something interesting."
+            )
 
         is_online.assert_not_called()
         instance.chat.chat.assert_called_once()

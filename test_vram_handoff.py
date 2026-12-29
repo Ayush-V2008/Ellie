@@ -199,6 +199,9 @@ class QwenVRAMTests(unittest.TestCase):
         instance.command_handler = SimpleNamespace(handle=Mock(return_value=SimpleNamespace(handled=False)))
         instance.chat = SimpleNamespace(history_messages=Mock(return_value=[]), add_turn=Mock())
         instance.local_chat = SimpleNamespace(chat=Mock(return_value="Hi."))
+        instance.memory = SimpleNamespace(
+            handle_command=Mock(return_value=(False, "")), record_turn=Mock()
+        )
         instance.tts = SimpleNamespace(acquire_vram=Mock(), release_vram=Mock())
         instance._speak_reply = Mock()
 
@@ -208,7 +211,7 @@ class QwenVRAMTests(unittest.TestCase):
             patch.object(assistant.popup_debug, "event"),
             self.assertLogs("assistant", level="INFO"),
         ):
-            instance._process_utterance(1, object())
+            instance._process_utterance(1, None, typed_text="hello there")
 
         instance.tts.acquire_vram.assert_called_once_with("qwen")
         instance.tts.release_vram.assert_called_once_with("qwen")
