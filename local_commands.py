@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
 import config
+import control_state
 
 log = logging.getLogger(__name__)
 
@@ -196,11 +197,16 @@ def _flat(text: str) -> str:
 # LLM guard: only local code may confirm a PC action happened
 # ---------------------------------------------------------------------------
 UNHANDLED_ACTION_REPLY = "I can't do that yet, Ayush. That one's still out of my reach."
+CONTROL_BLOCKED_REPLY = (
+    "Easy there, Ayush. PC control is off right now, so my hands are tied. "
+    "Say 'take control' if you want me in the driver's seat."
+)
 
 _ACTION_REQUEST_RE = re.compile(
     r"^(?:"
     r"(?:open|launch|start|run|close|quit|exit|kill|lock|shut\s*down|shutdown|"
-    r"power\s+off|turn\s+off|reboot|restart|sleep|hibernate)\b"
+    r"power\s+off|turn\s+off|reboot|restart|sleep|hibernate|delete|remove|"
+    r"type|click|press|hit|tap)\b"
     r"|(?:volume|brightness|mute|unmute|power\s+saver|battery\s+saver)\b"
     r"|(?:set|increase|decrease|lower|raise|turn)\b.*"
     r"\b(?:volume|brightness|power\s+saver|battery\s+saver|mute)\b"
@@ -721,6 +727,9 @@ class LocalCommandHandler:
         self._muted = False
         self._pending_lock_confirm = False
         self._pending_shutdown_confirm = False
+        self._pending_restart_confirm = False
+        self._pending_close_confirm: str | None = None
+        self._pending_delete_confirm: str | None = None
         self._godot_cache: Path | None = None
         self._godot_searched = False
         self._on_timer_done = on_timer_done
@@ -734,7 +743,7 @@ class LocalCommandHandler:
         self._raw_transcript = ""
 
     # ------------------------------------------------------------------ entry
-    def handle(self, transcript: str) -> CommandResult:
+    def handle(self, transcript: str, *, source: str = "voice") -> CommandResult:
         raw = (transcript or "").strip()
         if not raw:
             return CommandResult(False)
@@ -746,27 +755,79 @@ class LocalCommandHandler:
 
         flat = _flat(raw)
 
+        # --- PC control switch (always allowed, even while gate is OFF) -----
+        control_command = control_state.parse_control_command(raw)
+        if control_command is not None:
+            self._clear_pending_confirmations()
+            origin = str(source or "voice")
+            enabled = control_command == "enable"
+            control_state.set_enabled(enabled, changed_by=origin)
+            if enabled:
+                log.info("CONTROL_ENABLED by=%s", origin)
+                return CommandResult(
+                    True,
+                    "PC control is on. I'm in the driver's seat now, Ayush. Say it carefully.",
+                    True,
+                    "control_on",
+                )
+            log.info("CONTROL_DISABLED by=%s", origin)
+            return CommandResult(
+                True,
+                "PC control is off. My hands are off the keyboard, Ayush.",
+                True,
+                "control_off",
+            )
+
+        yes_phrases = {
+            "yes", "yeah", "yep", "sure", "confirm", "do it", "yes please", "ok", "okay",
+        }
+        no_phrases = {
+            "no", "nope", "cancel", "stop", "dont", "do not", "never mind", "nevermind",
+        }
+
         # --- pending lock PC confirmation -----------------------------------
         if self._pending_lock_confirm:
-            if flat in {"yes", "yeah", "yep", "sure", "confirm", "lock it", "do it", "yes lock", "yes please", "ok", "okay"}:
-                self._pending_lock_confirm = False
+            self._pending_lock_confirm = False
+            if flat in yes_phrases or flat in {"lock it", "yes lock"}:
                 return self._run("lock_pc", self._lock_pc)
-            if flat in {"no", "nope", "cancel", "stop", "dont", "do not", "never mind", "nevermind"}:
-                self._pending_lock_confirm = False
+            if flat in no_phrases:
                 return CommandResult(True, "Okay, lock cancelled.", True, "lock_pc_cancelled")
             # Any unrelated command clears the pending confirmation.
-            self._pending_lock_confirm = False
 
         # --- pending shutdown confirmation -----------------------------------
         if self._pending_shutdown_confirm:
-            if flat in {"yes", "yeah", "yep", "sure", "confirm", "shut it down", "do it", "yes shut down", "yes please", "ok", "okay"}:
-                self._pending_shutdown_confirm = False
+            self._pending_shutdown_confirm = False
+            if flat in yes_phrases or flat in {"shut it down", "yes shut down"}:
                 return self._run("shutdown_pc", self._shutdown_pc)
-            if flat in {"no", "nope", "cancel", "stop", "dont", "do not", "never mind", "nevermind"}:
-                self._pending_shutdown_confirm = False
+            if flat in no_phrases:
                 return CommandResult(True, "Okay, shutdown cancelled.", True, "shutdown_pc_cancelled")
             # Any unrelated command clears the pending confirmation.
-            self._pending_shutdown_confirm = False
+
+        # --- pending restart confirmation ------------------------------------
+        if self._pending_restart_confirm:
+            self._pending_restart_confirm = False
+            if flat in yes_phrases or flat in {"restart it", "reboot it", "yes restart"}:
+                return self._run("restart_pc", self._restart_pc)
+            if flat in no_phrases:
+                return CommandResult(True, "Okay, restart cancelled.", True, "restart_pc_cancelled")
+
+        # --- pending close app confirmation ----------------------------------
+        if self._pending_close_confirm is not None:
+            target = self._pending_close_confirm
+            self._pending_close_confirm = None
+            if flat in yes_phrases or flat in {"close it", "yes close", "close it now"}:
+                return self._run("close_app", lambda: self._close_app(target))
+            if flat in no_phrases:
+                return CommandResult(True, "Okay, I'll leave it open.", True, "close_app_cancelled")
+
+        # --- pending delete confirmation -------------------------------------
+        if self._pending_delete_confirm is not None:
+            target = self._pending_delete_confirm
+            self._pending_delete_confirm = None
+            if flat in yes_phrases or flat in {"delete it", "yes delete", "remove it"}:
+                return self._run("delete", lambda: self._delete_target(target))
+            if flat in no_phrases:
+                return CommandResult(True, "Okay, nothing deleted.", True, "delete_cancelled")
 
         # --- battery percentage (local, no Gemini) --------------------------
         if re.fullmatch(
@@ -783,6 +844,9 @@ class LocalCommandHandler:
             r"(?:lock(?: my| the)? (?:pc|computer|screen|laptop|windows)|lock pc|lock screen)",
             flat,
         ):
+            blocked = self._blocked_if_off("lock_pc")
+            if blocked is not None:
+                return blocked
             self._pending_lock_confirm = True
             return CommandResult(
                 True,
@@ -797,12 +861,31 @@ class LocalCommandHandler:
             r"(?:power\s+off|turn\s+off)\s+(?:(?:the|my|this)\s+)?(?:pc|computer|laptop|system|windows))",
             flat,
         ):
+            blocked = self._blocked_if_off("shutdown_pc")
+            if blocked is not None:
+                return blocked
             self._pending_shutdown_confirm = True
             return CommandResult(
                 True,
                 "Shut down the PC now? Say yes to confirm or no to cancel.",
                 True,
                 "shutdown_pc_confirm",
+            )
+
+        # --- restart PC (dangerous, asks for confirmation first) --------------
+        if re.fullmatch(
+            r"(?:(?:restart|reboot)(?:\s+(?:(?:the|my|this)\s+)?(?:pc|computer|laptop|system|windows))?)",
+            flat,
+        ):
+            blocked = self._blocked_if_off("restart_pc")
+            if blocked is not None:
+                return blocked
+            self._pending_restart_confirm = True
+            return CommandResult(
+                True,
+                "Restart the PC now? Say yes to confirm or no to cancel.",
+                True,
+                "restart_pc_confirm",
             )
 
         # --- power saver / battery saver mode --------------------------------
@@ -841,6 +924,19 @@ class LocalCommandHandler:
         media_action = self._media_intent(flat)
         if media_action is not None:
             return self._run("media", lambda: self._media(media_action))
+
+        # --- type / click / keys (all PC actions behind the gate) ------------
+        type_payload = self._type_intent(text)
+        if type_payload is not None:
+            return self._run("type", lambda: self._type_text(type_payload))
+
+        click_action = self._click_intent(flat)
+        if click_action is not None:
+            return self._run("click", lambda: self._click(click_action))
+
+        key_tokens = self._keys_intent(flat)
+        if key_tokens is not None:
+            return self._run("keys", lambda: self._press_keys(key_tokens))
 
         # --- timer -----------------------------------------------------------
         timer_intent = self._timer_intent(flat)
@@ -881,11 +977,33 @@ class LocalCommandHandler:
         if google_query is not None:
             return self._run("search_google", lambda: self._search("google", google_query))
 
-        # --- close app -------------------------------------------------------
+        # --- close app (dangerous, always asks confirmation when ON) ---------
         close_target = self._match_target(text, close=True)
         if close_target is not None:
-            # Keep the raw target for messages; resolve it inside the guarded call.
-            return self._run("close_app", lambda: self._close_app(close_target))
+            blocked = self._blocked_if_off("close_app")
+            if blocked is not None:
+                return blocked
+            self._pending_close_confirm = close_target
+            return CommandResult(
+                True,
+                f"Close {close_target} now? Say yes to confirm or no to cancel.",
+                True,
+                "close_app_confirm",
+            )
+
+        # --- delete (dangerous, always asks confirmation when ON) ------------
+        delete_target = self._match_delete_target(text)
+        if delete_target is not None:
+            blocked = self._blocked_if_off("delete")
+            if blocked is not None:
+                return blocked
+            self._pending_delete_confirm = delete_target
+            return CommandResult(
+                True,
+                f"Delete {delete_target}? Say yes to confirm or no to cancel.",
+                True,
+                "delete_confirm",
+            )
 
         # --- open app --------------------------------------------------------
         open_target = self._match_target(text, close=False)
@@ -894,7 +1012,27 @@ class LocalCommandHandler:
 
         return CommandResult(False)
 
+    def _clear_pending_confirmations(self) -> None:
+        self._pending_lock_confirm = False
+        self._pending_shutdown_confirm = False
+        self._pending_restart_confirm = False
+        self._pending_close_confirm = None
+        self._pending_delete_confirm = None
+
+    @staticmethod
+    def _blocked(action: str) -> CommandResult:
+        log.warning("CONTROL_BLOCKED action=%s", action)
+        return CommandResult(True, CONTROL_BLOCKED_REPLY, False, action)
+
+    @classmethod
+    def _blocked_if_off(cls, action: str) -> CommandResult | None:
+        if control_state.is_enabled():
+            return None
+        return cls._blocked(action)
+
     def _run(self, action: str, func) -> CommandResult:
+        if not control_state.is_enabled():
+            return self._blocked(action)
         try:
             message, success = func()
             return CommandResult(True, message, success, action)
@@ -928,6 +1066,20 @@ class LocalCommandHandler:
         except OSError as exc:
             return f"Could not shut down the PC: {LocalCommandHandler._short_error(exc)}", False
         return "Shutting down the PC.", True
+
+    @staticmethod
+    def _restart_pc() -> tuple[str, bool]:
+        if os.name != "nt":
+            return "Restarting is only supported on Windows.", False
+        try:
+            subprocess.Popen(["shutdown", "/r", "/t", "0"], close_fds=True)
+        except OSError as exc:
+            return f"Could not restart the PC: {LocalCommandHandler._short_error(exc)}", False
+        return "Restarting the PC.", True
+
+    @staticmethod
+    def _delete_target(target: str) -> tuple[str, bool]:
+        return f"I'm not deleting {target} yet, Ayush. I won't touch it.", False
 
     @staticmethod
     def _power_saver() -> tuple[str, bool]:
@@ -1175,6 +1327,126 @@ class LocalCommandHandler:
             "stop": "Stop music",
         }
         return f"{labels[action]}.", True
+
+    # --------------------------------------------------------- type / click / keys
+    @staticmethod
+    def _type_intent(text: str) -> str | None:
+        match = re.match(r"^(?:type|type\s+out|type\s+text)\s+(.+)$", text, flags=re.IGNORECASE)
+        if not match:
+            return None
+        payload = match.group(1).strip()
+        if not payload or payload.lower().startswith(("of ", "in ")):
+            return None
+        return payload
+
+    @staticmethod
+    def _click_intent(flat: str) -> str | None:
+        mapping = {
+            "click": "left",
+            "left click": "left",
+            "single click": "left",
+            "click here": "left",
+            "click mouse": "left",
+            "right click": "right",
+            "double click": "double",
+        }
+        return mapping.get(flat)
+
+    @staticmethod
+    def _keys_intent(flat: str) -> list[str] | None:
+        match = re.fullmatch(r"(?:press|hit|tap)(?:\s+key)?\s+(.+)", flat)
+        if not match:
+            return None
+        tokens = match.group(1).split()
+        if not tokens:
+            return None
+        if all(LocalCommandHandler._key_vk(tok) is not None for tok in tokens):
+            return tokens
+        return None
+
+    @staticmethod
+    def _key_vk(token: str) -> int | None:
+        token = token.lower()
+        special = {
+            "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
+            "win": 0x5B, "windows": 0x5B, "enter": 0x0D, "return": 0x0D,
+            "space": 0x20, "tab": 0x09, "esc": 0x1B, "escape": 0x1B,
+            "backspace": 0x08, "delete": 0x2E, "del": 0x2E,
+            "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+            "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+        }
+        if token in special:
+            return special[token]
+        if len(token) == 1 and ("a" <= token <= "z" or "0" <= token <= "9"):
+            return ord(token.upper())
+        if re.fullmatch(r"f(?:[1-9]|1[0-2])", token):
+            return 0x70 + int(token[1:]) - 1
+        return None
+
+    @staticmethod
+    def _type_text(text: str) -> tuple[str, bool]:
+        if os.name != "nt":
+            return "Typing is only supported on Windows.", False
+        try:
+            user32 = ctypes.windll.user32
+            typed = 0
+            for ch in text:
+                if ch == "\n":
+                    vk, shift = 0x0D, False
+                else:
+                    scan = user32.VkKeyScanW(ord(ch))
+                    if scan == -1:
+                        continue
+                    vk = scan & 0xFF
+                    shift = bool((scan >> 8) & 1)
+                if shift:
+                    user32.keybd_event(0x10, 0, 0, 0)
+                user32.keybd_event(vk, 0, 0, 0)
+                user32.keybd_event(vk, 0, 0x0002, 0)
+                if shift:
+                    user32.keybd_event(0x10, 0, 0x0002, 0)
+                typed += 1
+        except Exception as exc:  # noqa: BLE001
+            return f"I couldn't type that: {LocalCommandHandler._short_error(exc)}", False
+        return f"Typed {typed} characters.", True
+
+    @staticmethod
+    def _click(kind: str) -> tuple[str, bool]:
+        if os.name != "nt":
+            return "Clicking is only supported on Windows.", False
+        try:
+            user32 = ctypes.windll.user32
+            flags = {
+                "left": (0x0002, 0x0004),
+                "right": (0x0008, 0x0010),
+                "double": (0x0002, 0x0004),
+            }.get(kind)
+            if flags is None:
+                return "I didn't understand that click command.", False
+            repeats = 2 if kind == "double" else 1
+            for _ in range(repeats):
+                user32.mouse_event(flags[0], 0, 0, 0, 0)
+                user32.mouse_event(flags[1], 0, 0, 0, 0)
+        except Exception as exc:  # noqa: BLE001
+            return f"I couldn't click: {LocalCommandHandler._short_error(exc)}", False
+        return ("Double clicked." if kind == "double" else f"{kind.capitalize()} clicked."), True
+
+    @classmethod
+    def _press_keys(cls, tokens: Sequence[str]) -> tuple[str, bool]:
+        if os.name != "nt":
+            return "Key presses are only supported on Windows.", False
+        vks = [cls._key_vk(tok) for tok in tokens]
+        if not vks or any(vk is None for vk in vks):
+            return "I didn't understand those keys.", False
+        try:
+            user32 = ctypes.windll.user32
+            for vk in vks:
+                user32.keybd_event(vk, 0, 0, 0)
+            for vk in reversed(vks):
+                user32.keybd_event(vk, 0, 0x0002, 0)
+        except Exception as exc:  # noqa: BLE001
+            return f"I couldn't press those keys: {LocalCommandHandler._short_error(exc)}", False
+        return f"Pressed {' '.join(tokens)}.", True
 
     # --------------------------------------------------------------- timer
     @staticmethod
@@ -1440,6 +1712,14 @@ class LocalCommandHandler:
             if target:
                 return target
         return None
+
+    @staticmethod
+    def _match_delete_target(text: str) -> str | None:
+        match = re.match(r"^(?:delete|remove)\s+(?:the\s+)?(.+)$", text, flags=re.IGNORECASE)
+        if not match:
+            return None
+        target = match.group(1).strip().strip(" .,!?:;\"'")
+        return target or None
 
     # -------------------------------------------------------------- resolution
     def resolve_app(self, query: str) -> ResolvedApp | None:

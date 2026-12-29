@@ -30,6 +30,7 @@ import numpy as np
 import art_generator
 import chat_history
 import config
+import control_state
 import model_control
 import popup_debug
 from audio import AudioListener
@@ -1101,6 +1102,11 @@ class EllieAssistant:
             log.info("ART_STATE visible=False")
 
     def _startup(self) -> bool:
+        # PC control is always OFF until explicitly enabled by voice/typed switch.
+        try:
+            control_state.reset_on_startup()
+        except Exception:
+            log.exception("Could not reset PC control state on startup")
         self._sync_voice_hud()
         self.hud.set_status("Starting", "Starting up...")
 
@@ -1907,7 +1913,7 @@ class EllieAssistant:
 
         if self.command_handler is not None:
             self.hud.set_status("Executing", "Running local command...")
-            result: CommandResult = self.command_handler.handle(text)
+            result: CommandResult = self.command_handler.handle(text, source=source)
             if result.handled:
                 reply = " ".join((result.message or "Done.").split())
                 if gen != self._current_gen() or self._shutdown.is_set():
