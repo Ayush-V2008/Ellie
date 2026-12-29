@@ -1,0 +1,38 @@
+<UserControl x:Class="EllieGUI.ChatHistoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             IsVisibleChanged="ChatHistoryView_IsVisibleChanged">
+  <Grid Margin="24,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid Margin="0,0,0,12">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="SearchInput" Height="36" Padding="12,8"
+               VerticalContentAlignment="Center" FontSize="11"
+               Background="#111A1F" Foreground="#E8F0ED"
+               BorderBrush="#203039" BorderThickness="1"
+               TextChanged="SearchInput_TextChanged"
+               ToolTip="Search chat history"/>
+      <Button Grid.Column="1" Content="COPY ALL" Margin="10,0,0,0"
+              Padding="16,8" Background="#172329" Foreground="#E8F0ED"
+              BorderThickness="0" FontSize="9" FontWeight="Bold"
+              Cursor="Hand" Click="CopyAll_Click"/>
+    </Grid>
+    <Border Grid.Row="1" Background="#0B1115" BorderBrush="#203039"
+            BorderThickness="1" CornerRadius="10">
+      <ScrollViewer x:Name="HistoryScrollViewer" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled"
+                    ScrollChanged="HistoryScrollViewer_ScrollChanged">
+        <StackPanel x:Name="HistoryItemsPanel" Margin="12"/>
+      </ScrollViewer>
+    </Border>
+    <TextBlock x:Name="HistoryStatus" Grid.Row="2" Text="Read-only chat history"
+               FontSize="9" Foreground="#52625C" Margin="2,8,0,0"/>
+  </Grid>
+</UserControl>

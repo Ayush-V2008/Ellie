@@ -77,6 +77,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _repositoryRoot = FindRepositoryRoot();
+        HistoryView.HistoryFilePath = IOPath.Combine(_repositoryRoot, "data", "chat_history.jsonl");
         PanelPositionSelector.SelectedItem = PanelPositionSelector.Items
             .Cast<ComboBoxItem>()
             .First(item => string.Equals(
