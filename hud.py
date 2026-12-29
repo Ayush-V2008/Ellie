@@ -277,10 +277,11 @@ class HUD:
         *,
         frames: list[str] | None = None,
         interval_ms: int | None = None,
+        big: bool = False,
     ) -> None:
         clean_frames = [str(frame) for frame in (frames or []) if str(frame)]
         self._queue.put(
-            ("content_text", str(text), (clean_frames, interval_ms or 0))
+            ("content_text", str(text), (clean_frames, interval_ms or 0, bool(big)))
         )
 
     def show_content_image(self, path: str) -> None:
@@ -390,11 +391,13 @@ class HUD:
                     self._send_renderer({"type": "countdown_clear"})
                 elif kind == "content_text":
                     payload = {"type": "content_text", "text": value}
-                    frames, interval_ms = extra or ([], 0)
+                    frames, interval_ms, big = extra or ([], 0, False)
                     if frames:
                         payload["frames"] = frames
                     if interval_ms:
                         payload["interval_ms"] = int(interval_ms)
+                    if big:
+                        payload["big"] = True
                     self._send_renderer(payload)
                 elif kind == "content_image":
                     self._send_renderer({"type": "content_image", "path": value})

@@ -18,15 +18,53 @@ log = logging.getLogger(__name__)
 
 MAX_ART_WIDTH = 24
 MAX_ART_LINES = 10
+MAX_BIG_ART_WIDTH = 40
+MAX_BIG_ART_LINES = 18
 MAX_SAVED_ARTS = 40
 ART_COLLECTION_PATH = Path(config.BASE_DIR) / "ellie_art_collection.json"
 _COLLECTION_LOCK = threading.Lock()
 _FENCE_LINE_RE = re.compile(r"^\s*```")
+_BIG_ART_CUE_RE = re.compile(
+    r"\b(?:big|large|huge|detailed|intricate|elaborate|more\s+detail)\b",
+    re.IGNORECASE,
+)
+_GENERIC_ART_TOPIC_RE = re.compile(
+    r"(?:something|anything|whatever|"
+    r"something\s+(?:cute|cool|nice|pretty|happy|sad)|"
+    r"cute|cool|nice|pretty|happy|sad|me)",
+    re.IGNORECASE,
+)
+
+# Two big library-style samples used only by the big-art prompt.
+BIG_ART_SAMPLES = (
+    "              /\\________/\\\n"
+    "             /   o    o   \\\n"
+    "            |     \\__/     |\n"
+    "             \\   ______   /\n"
+    "           ___)/  ____  \\(___\n"
+    "          /    \\ /    \\ /    \\\n"
+    "         |  /\\  |  /\\  |  /\\  |\n"
+    "          \\/  \\_|_/  \\_|_/  \\/\n"
+    "           \\      ____      /\n"
+    "            \\____/    \\____/\n"
+    "                /______\\",
+    "              ░▒▓███▓▒░\n"
+    "            ░▒▓███████▓▒░\n"
+    "           ░▒▓██▓▓▓▓▓██▓▒░\n"
+    "          ░▒▓██  ⣿ ⣿  ██▓▒░\n"
+    "          ░▒▓███  ▄▄  ███▓▒░\n"
+    "           ░▒▓███▓▓▓███▓▒░\n"
+    "            ░▒▓███████▓▒░\n"
+    "              ░▒▓███▓▒░\n"
+    "             ░▒▓█████▓▒░\n"
+    "            ░▒▓███████▓▒░\n"
+    "           ░▒▓█████████▓▒░",
+)
 
 ART_SYSTEM_PROMPT = (
-    "You are Ellie, a small companion character who draws her own tiny monospace ASCII "
-    "portraits. Return ONLY the ASCII art itself: no markdown fences, no title, no labels, "
-    "no explanation, and no surrounding text."
+    "You are Ellie, a small companion character who draws her own monospace ASCII and "
+    "block-character artwork. Return ONLY the art itself: no markdown fences, no title, "
+    "no labels, no explanation, and no surrounding text."
 )
 
 
@@ -47,8 +85,14 @@ def strip_markdown_fences(text: str) -> str:
     return _normalize_newlines(normalized)
 
 
-def validate_art(text: str) -> tuple[bool, str, str]:
-    """Return ``(valid, cleaned, error)`` for a candidate ASCII portrait."""
+def _is_big_art_char(char: str) -> bool:
+    """Block Elements (█▓▒░...) and Braille Patterns (⣿...) for big art."""
+    code = ord(char)
+    return 0x2580 <= code <= 0x259F or 0x2800 <= code <= 0x28FF
+
+
+def validate_art(text: str, *, big: bool = False) -> tuple[bool, str, str]:
+    """Return ``(valid, cleaned, error)`` for a candidate portrait/artwork."""
     cleaned = strip_markdown_fences(text)
     lines = [line.rstrip() for line in cleaned.split("\n")]
     while lines and not lines[0].strip():
@@ -57,14 +101,23 @@ def validate_art(text: str) -> tuple[bool, str, str]:
         lines.pop()
     if not lines:
         return False, "", "the art was empty"
-    if len(lines) > MAX_ART_LINES:
-        return False, "", f"too many lines ({len(lines)} > {MAX_ART_LINES})"
+    max_width = MAX_BIG_ART_WIDTH if big else MAX_ART_WIDTH
+    max_lines = MAX_BIG_ART_LINES if big else MAX_ART_LINES
+    if len(lines) > max_lines:
+        return False, "", f"too many lines ({len(lines)} > {max_lines})"
     for number, line in enumerate(lines, start=1):
-        if len(line) > MAX_ART_WIDTH:
-            return False, "", f"line {number} is too wide ({len(line)} > {MAX_ART_WIDTH} chars)"
+        if len(line) > max_width:
+            return False, "", f"line {number} is too wide ({len(line)} > {max_width} chars)"
         for char in line:
             code = ord(char)
-            if code < 32 or code > 126:
+            allowed = 32 <= code <= 126 or (big and _is_big_art_char(char))
+            if not allowed:
+                if big:
+                    return (
+                        False,
+                        "",
+                        f"line {number} contains characters other than ASCII, blocks, or braille",
+                    )
                 return False, "", f"line {number} contains non-ASCII or control characters"
             if char == "`":
                 return False, "", f"line {number} contains a backtick/markdown fence"
@@ -93,14 +146,32 @@ def extract_draw_topic(text: str) -> str:
     return topic or "Ellie's current mood"
 
 
+def is_big_art_request(text: str, topic: str | None = None) -> bool:
+    """Big mode for specific subjects or explicit big/detailed requests."""
+    raw = text or ""
+    if _BIG_ART_CUE_RE.search(raw):
+        return True
+    topic = extract_draw_topic(raw) if topic is None else topic
+    cleaned = " ".join(str(topic).lower().split())
+    if not cleaned or cleaned == "ellie's current mood":
+        return False
+    return not _GENERIC_ART_TOPIC_RE.fullmatch(cleaned)
+
+
+def big_art_examples() -> list[str]:
+    """The two big library-style samples included in the big-art prompt."""
+    return list(BIG_ART_SAMPLES[:2])
+
+
 def build_art_prompt(
     mood: str,
     topic: str,
     examples: list[str],
     *,
+    big: bool = False,
     error: str | None = None,
 ) -> str:
-    """Prompt for one self-generated portrait in Ellie's tiny ASCII style."""
+    """Prompt for one self-generated mood portrait or big detailed artwork."""
     example_blocks = []
     for index, example in enumerate(examples, start=1):
         example_blocks.append(f"Example {index}:\n{example}")
@@ -110,6 +181,24 @@ def build_art_prompt(
         retry_note = (
             f"\nYour previous attempt was rejected: {error}. "
             "Return corrected art that obeys every rule.\n"
+        )
+    if big:
+        return (
+            "Draw ONE big, detailed monospace artwork of the requested subject yourself.\n"
+            f"Mood: {mood}\n"
+            f"Subject from the user's words: {topic}\n\n"
+            "Style references (big library-style samples; create something original):\n"
+            f"{examples_text}\n\n"
+            "STRICT RULES:\n"
+            f"- Maximum {MAX_BIG_ART_WIDTH} characters wide (count every character and space).\n"
+            f"- Maximum {MAX_BIG_ART_LINES} lines.\n"
+            "- Fill the canvas with a rich, recognizable, detailed drawing.\n"
+            "- Printable ASCII plus Unicode block characters (e.g. █ ▓ ▒ ░) and "
+            "braille patterns (e.g. ⣿) are allowed. No emoji, tabs, or other Unicode.\n"
+            "- No markdown code fences and no backticks.\n"
+            "- No explanation, title, labels, or text outside the art.\n"
+            "- Return ONLY the art itself."
+            f"{retry_note}"
         )
     return (
         "Draw ONE small monospace ASCII portrait of Ellie yourself.\n"
@@ -209,7 +298,11 @@ def examples_for_mood(
     for entry in reversed(load_art_collection(path)):
         if len(examples) >= limit:
             break
-        if entry["mood"] == mood and entry["art"] not in examples:
+        if (
+            entry["mood"] == mood
+            and entry["art"] not in examples
+            and validate_art(entry["art"])[0]
+        ):
             examples.append(entry["art"])
     for art in mood_art.MOOD_VARIANTS.get(mood, []):
         if len(examples) >= limit:

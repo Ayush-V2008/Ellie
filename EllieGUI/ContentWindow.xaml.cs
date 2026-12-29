@@ -16,6 +16,13 @@ public partial class ContentWindow : Window
     private const double OrbGap = 10;
     private const double AutoCloseIdleSeconds = 25.0;
     private const int DefaultAnimationIntervalMs = 650;
+    private const double MoodFontSize = 22.0;
+    private const double BigFontSize = 14.0;
+    private const double MoodContentMaxWidth = 320.0;
+    private const double MoodContentMaxHeight = 210.0;
+    private const double WorkAreaMargin = 16.0;
+    private const double ChromeWidth = 36.0;
+    private const double ChromeHeight = 58.0;
     private static readonly Brush PinnedForeground = new SolidColorBrush(Color.FromRgb(61, 220, 151));
     private static readonly Brush UnpinnedForeground = new SolidColorBrush(Color.FromRgb(170, 184, 193));
     private static readonly Brush PinnedBackground = new SolidColorBrush(Color.FromArgb(40, 61, 220, 151));
@@ -66,11 +73,16 @@ public partial class ContentWindow : Window
         PositionWindow();
     }
 
-    public void ShowText(string text, IReadOnlyList<string>? frames = null, int intervalMs = 0)
+    public void ShowText(
+        string text,
+        IReadOnlyList<string>? frames = null,
+        int intervalMs = 0,
+        bool big = false)
     {
         // Pinned content is never replaced by newer art.
         if (_isPinned)
             return;
+        ApplyContentLayout(big);
         ContentImage.Source = null;
         ContentImage.Visibility = Visibility.Collapsed;
         ContentText.Text = text;
@@ -91,6 +103,7 @@ public partial class ContentWindow : Window
             var fullPath = Path.GetFullPath(path);
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException("Content image was not found.", fullPath);
+            ApplyContentLayout(false);
 
             var image = new BitmapImage();
             image.BeginInit();
@@ -161,6 +174,28 @@ public partial class ContentWindow : Window
         else if (IsVisible)
             RestartAutoCloseTimer();
         PinChanged?.Invoke(pinned);
+    }
+
+    private void ApplyContentLayout(bool big)
+    {
+        var work = _workArea.Width > 0 && _workArea.Height > 0
+            ? _workArea
+            : SystemParameters.WorkArea;
+        var maxWindowWidth = Math.Max(120.0, work.Width - WorkAreaMargin * 2);
+        var maxWindowHeight = Math.Max(120.0, work.Height - WorkAreaMargin * 2);
+        MaxWidth = maxWindowWidth;
+        MaxHeight = maxWindowHeight;
+        ContentText.FontSize = big ? BigFontSize : MoodFontSize;
+        if (big)
+        {
+            ContentScroll.MaxWidth = Math.Max(160.0, maxWindowWidth - ChromeWidth);
+            ContentScroll.MaxHeight = Math.Max(120.0, maxWindowHeight - ChromeHeight);
+        }
+        else
+        {
+            ContentScroll.MaxWidth = MoodContentMaxWidth;
+            ContentScroll.MaxHeight = MoodContentMaxHeight;
+        }
     }
 
     private void RestartAutoCloseTimer()

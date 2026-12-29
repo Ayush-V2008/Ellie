@@ -82,6 +82,73 @@ class ArtValidationTests(unittest.TestCase):
         self.assertIn("previous attempt was rejected: line 1 is too wide", prompt)
         self.assertIn("(o^.^o)", prompt)
 
+    def test_big_mode_accepts_40x18_and_block_braille_only(self):
+        wide = "a" * 40
+        tall = "\n".join(f"line {index}" for index in range(18))
+        unicode_art = art_generator.BIG_ART_SAMPLES[1]
+        for label, candidate in (
+            ("wide", wide),
+            ("tall", tall),
+            ("block-braille", unicode_art),
+        ):
+            with self.subTest(label=label):
+                valid, cleaned, error = art_generator.validate_art(candidate, big=True)
+                self.assertTrue(valid, error)
+                self.assertEqual(cleaned.strip("\n"), candidate.strip("\n"))
+                valid_small, _, _ = art_generator.validate_art(candidate)
+                self.assertFalse(valid_small, label)
+
+    def test_big_mode_rejects_over_limits_and_other_unicode(self):
+        cases = {
+            "too wide": "a" * 41,
+            "too many lines": "\n".join(["x"] * 19),
+            "emoji": "dragon \U0001f432",
+            "other unicode": "dragon \u2500",
+            "tab": "dragon\tfire",
+            "backtick": "dragon `fire`",
+        }
+        for label, candidate in cases.items():
+            with self.subTest(label=label):
+                valid, cleaned, error = art_generator.validate_art(candidate, big=True)
+                self.assertFalse(valid, label)
+                self.assertEqual(cleaned, "")
+                self.assertTrue(error)
+
+    def test_is_big_art_request(self):
+        for text in (
+            "draw a cat",
+            "draw a dragon",
+            "draw a flower",
+            "draw a big dragon",
+            "draw something detailed",
+            "sketch a dragon with big wings",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(art_generator.is_big_art_request(text))
+        for text in ("draw something cute", "show me your art", "draw me something"):
+            with self.subTest(text=text):
+                self.assertFalse(art_generator.is_big_art_request(text))
+
+    def test_big_prompt_includes_two_big_library_samples_and_limits(self):
+        samples = art_generator.big_art_examples()
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(samples, list(art_generator.BIG_ART_SAMPLES))
+        for sample in samples:
+            valid, _, error = art_generator.validate_art(sample, big=True)
+            self.assertTrue(valid, error)
+        prompt = art_generator.build_art_prompt(
+            "playful", "dragon", samples, big=True
+        )
+        self.assertIn("Maximum 40 characters wide", prompt)
+        self.assertIn("Maximum 18 lines", prompt)
+        self.assertIn("block characters", prompt)
+        self.assertIn("braille patterns", prompt)
+        self.assertIn("No markdown code fences", prompt)
+        for sample in samples:
+            self.assertIn(sample, prompt)
+        self.assertNotIn("Maximum 24 characters wide", prompt)
+        self.assertNotIn("Maximum 10 lines", prompt)
+
 
 class ArtCollectionTests(unittest.TestCase):
     def setUp(self):
@@ -229,6 +296,53 @@ class SelfArtGenerationTests(unittest.TestCase):
         )
         self.assertEqual(kwargs["interval_ms"], 900)
         self.assertFalse(mood_art.current_art_snapshot()["generated"])
+
+    def test_big_generation_uses_big_limits_and_samples(self):
+        self.instance._ask_art_model = Mock(
+            side_effect=["x" * 41, art_generator.BIG_ART_SAMPLES[1]]
+        )
+        with patch.object(assistant.model_control, "get_mode", return_value="gemini"):
+            art, source = self.instance._generate_self_art_sync(
+                "playful", "dragon", big=True
+            )
+        self.assertEqual(source, "gemini_generated")
+        self.assertEqual(art, art_generator.BIG_ART_SAMPLES[1])
+        self.assertEqual(self.instance._ask_art_model.call_count, 2)
+        first_prompt = self.instance._ask_art_model.call_args_list[0].args[1]
+        self.assertIn("Maximum 40 characters wide", first_prompt)
+        self.assertIn(art_generator.BIG_ART_SAMPLES[0], first_prompt)
+        retry_prompt = self.instance._ask_art_model.call_args_list[1].args[1]
+        self.assertIn("previous attempt was rejected", retry_prompt)
+
+    def test_big_worker_fallback_shows_big_library_sample(self):
+        self.instance._art_draw_seq = 1
+        self.instance._art_visible = True
+        self.instance._generate_self_art_sync = Mock(
+            return_value=(None, "library_fallback")
+        )
+        self.instance._self_art_worker(1, "playful", "dragon", True)
+        self.instance._generate_self_art_sync.assert_called_once_with(
+            "playful", "dragon", big=True
+        )
+        self.instance.hud.show_content_text.assert_called_once_with(
+            art_generator.BIG_ART_SAMPLES[0], big=True
+        )
+        self.assertFalse(mood_art.current_art_snapshot()["generated"])
+
+    def test_big_worker_success_shows_art_with_big_flag(self):
+        self.instance._art_draw_seq = 1
+        self.instance._art_visible = True
+        big_art = "  ░▒▓██████▓▒░\n  ░▒▓█ ⣿ ⣿ █▓▒░"
+        self.instance._generate_self_art_sync = Mock(
+            return_value=(big_art, "gemini_generated")
+        )
+        self.instance._self_art_worker(1, "playful", "dragon", True)
+        self.instance.hud.show_content_text.assert_called_once_with(
+            big_art, big=True
+        )
+        snapshot = mood_art.current_art_snapshot()
+        self.assertTrue(snapshot["generated"])
+        self.assertEqual(snapshot["art"], big_art)
 
     def test_praise_saves_generated_art_to_collection(self):
         generated = " /\\_/\\\n( o.o )"

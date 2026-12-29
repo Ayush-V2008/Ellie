@@ -230,7 +230,8 @@ public partial class OrbPopupWindow : Window
                 _contentWindow.ShowText(
                     ReadString(root, "text"),
                     ReadStringArray(root, "frames"),
-                    (int)ReadInt64(root, "interval_ms"));
+                    (int)ReadInt64(root, "interval_ms"),
+                    ReadBool(root, "big"));
                 break;
             case "content_image":
                 _contentWindow.ShowImage(ReadString(root, "path"));
@@ -1382,6 +1383,9 @@ public partial class OrbPopupWindow : Window
         root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? ""
             : "";
+
+    private static bool ReadBool(JsonElement root, string key) =>
+        root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static long ReadInt64(JsonElement root, string key) =>
         root.TryGetProperty(key, out var value) && value.TryGetInt64(out var result)

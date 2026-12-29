@@ -5,7 +5,7 @@
         WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False"
         ShowActivated="False" Topmost="True" Focusable="False"
         AllowsTransparency="True" Background="Transparent"
-        SizeToContent="WidthAndHeight" MaxWidth="360" MaxHeight="300"
+        SizeToContent="WidthAndHeight"
         WindowStartupLocation="Manual">
   <Border x:Name="RootBorder" Padding="14,9,14,12" CornerRadius="15" BorderThickness="1"
           Background="#EB080D13" BorderBrush="#403F5968">
@@ -41,7 +41,6 @@
       <ScrollViewer x:Name="ContentScroll" Grid.Row="1"
                     VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Auto"
-                    MaxWidth="320" MaxHeight="210"
                     Background="Transparent">
         <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock x:Name="ContentText" Visibility="Collapsed"

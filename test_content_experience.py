@@ -183,6 +183,8 @@ class LocalContentCommandTests(ArtTestCase):
             mood_art.DRAWING_PLACEHOLDER
         )
         thread_cls.return_value.start.assert_called_once()
+        seq, mood, topic, big = thread_cls.call_args.kwargs["args"]
+        self.assertFalse(big)
         snapshot = mood_art.current_art_snapshot()
         self.assertFalse(snapshot["saveable"])
         self.assertIsNone(instance._maybe_handle_local_content_intent("tell me a joke"))
@@ -191,15 +193,17 @@ class LocalContentCommandTests(ArtTestCase):
         instance = self.make_assistant()
         with patch.object(assistant.threading, "Thread") as thread_cls:
             instance._maybe_handle_local_content_intent("draw a cat")
-        seq, mood, topic = thread_cls.call_args.kwargs["args"]
+        seq, mood, topic, big = thread_cls.call_args.kwargs["args"]
+        self.assertEqual((mood, topic, big), ("playful", "cat", True))
         generated = " /\\_/\\\n( o.o )\n > ^ <"
         instance._generate_self_art_sync = Mock(
             return_value=(generated, "gemini_generated")
         )
-        instance._self_art_worker(seq, mood, topic)
-        self.assertEqual(mood, "playful")
-        self.assertEqual(topic, "cat")
-        instance.hud.show_content_text.assert_called_with(generated)
+        instance._self_art_worker(seq, mood, topic, big)
+        instance._generate_self_art_sync.assert_called_once_with(
+            "playful", "cat", big=True
+        )
+        instance.hud.show_content_text.assert_called_with(generated, big=True)
         snapshot = mood_art.current_art_snapshot()
         self.assertTrue(snapshot["generated"])
         self.assertTrue(snapshot["saveable"])

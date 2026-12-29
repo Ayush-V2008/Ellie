@@ -842,6 +842,7 @@ class EllieAssistant:
             return "Your picture is pinned, so I left it up."
         mood = classify_mood(text, "")
         topic = art_generator.extract_draw_topic(text)
+        big = art_generator.is_big_art_request(text, topic)
         self._invalidate_art_draw()
         with self._art_lock():
             seq = int(getattr(self, "_art_draw_seq", 0)) + 1
@@ -854,20 +855,22 @@ class EllieAssistant:
             generated=False,
             saveable=False,
         )
-        log.info("ART_DRAW_START mood=%s topic=%r", mood, topic)
+        log.info("ART_DRAW_START mood=%s topic=%r big=%s", mood, topic, big)
         self.hud.show_content_text(mood_art.DRAWING_PLACEHOLDER)
         worker = threading.Thread(
             target=self._self_art_worker,
-            args=(seq, mood, topic),
+            args=(seq, mood, topic, big),
             name="ellie-art",
             daemon=True,
         )
         worker.start()
         return _ART_DRAW_REPLY
 
-    def _self_art_worker(self, seq: int, mood: str, topic: str) -> None:
+    def _self_art_worker(
+        self, seq: int, mood: str, topic: str, big: bool = False
+    ) -> None:
         try:
-            art, source = self._generate_self_art_sync(mood, topic)
+            art, source = self._generate_self_art_sync(mood, topic, big=big)
         except Exception:
             log.exception("ART_GEN worker failed; using library art")
             art, source = None, "library_fallback"
@@ -886,9 +889,21 @@ class EllieAssistant:
             mood_art.set_current_art(
                 mood, art, visible=True, generated=True, saveable=True
             )
-            log.info("ART_GENERATED source=%s mood=%s", source, mood)
+            log.info("ART_GENERATED source=%s mood=%s big=%s", source, mood, big)
             # Generated art is shown static: no animation frames.
-            self.hud.show_content_text(art)
+            if big:
+                self.hud.show_content_text(art, big=True)
+            else:
+                self.hud.show_content_text(art)
+            return
+        if big:
+            fallback = art_generator.BIG_ART_SAMPLES[0]
+            self._art_visible = True
+            mood_art.set_current_art(
+                mood, fallback, visible=True, generated=False, saveable=True
+            )
+            log.info("ART_FALLBACK mood=%s source=%s big=True", mood, source)
+            self.hud.show_content_text(fallback, big=True)
             return
         fallback = mood_art.pick_mood_art(mood)
         frames = mood_art.display_frames_for_mood(mood, fallback)
@@ -954,11 +969,16 @@ class EllieAssistant:
                 except Exception:  # noqa: BLE001
                     log.debug("Could not release VRAM after Qwen art", exc_info=True)
 
-    def _generate_self_art_sync(self, mood: str, topic: str) -> tuple[str | None, str]:
+    def _generate_self_art_sync(
+        self, mood: str, topic: str, *, big: bool = False
+    ) -> tuple[str | None, str]:
         """Ask the current brain for art; validate, retry once, then fall back."""
         deadline = time.monotonic() + _ART_TIMEOUT_SECONDS
-        examples = art_generator.examples_for_mood(mood)
-        prompt = art_generator.build_art_prompt(mood, topic, examples)
+        if big:
+            examples = art_generator.big_art_examples()
+        else:
+            examples = art_generator.examples_for_mood(mood)
+        prompt = art_generator.build_art_prompt(mood, topic, examples, big=big)
         mode = model_control.get_mode()
         brains = ["qwen"] if mode == "qwen" else ["gemini", "qwen"]
         brain_index = 0
@@ -978,21 +998,22 @@ class EllieAssistant:
                 last_error = str(exc)
                 brain_index += 1
                 continue
-            valid, cleaned, reason = art_generator.validate_art(raw)
+            valid, cleaned, reason = art_generator.validate_art(raw, big=big)
             if valid:
                 return cleaned, f"{brain}_generated"
             attempts += 1
             last_error = reason
             log.warning(
-                "ART_GEN invalid attempt=%d brain=%s reason=%s raw=%r",
+                "ART_GEN invalid attempt=%d brain=%s big=%s reason=%s raw=%r",
                 attempts,
                 brain,
+                big,
                 reason,
                 str(raw)[:200],
             )
             if attempts < 2:
                 prompt = art_generator.build_art_prompt(
-                    mood, topic, examples, error=reason
+                    mood, topic, examples, big=big, error=reason
                 )
         log.info("ART_GEN fallback to library (reason=%s)", last_error)
         return None, "library_fallback"
