@@ -192,7 +192,7 @@
   <Grid Margin="24,12">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
+      <RowDefinition Height="430"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
@@ -244,7 +244,7 @@
     </Grid>
 
     <TabControl x:Name="MainTabs" Grid.Row="1" Background="Transparent"
-                BorderThickness="0" Padding="0">
+                BorderThickness="0" Padding="0" ClipToBounds="True">
       <TabControl.Resources>
         <Style TargetType="{x:Type TabItem}">
           <Setter Property="Foreground" Value="#91A39C"/>
@@ -273,7 +273,7 @@
       </TabControl.Resources>
       <TabItem Header="CONTROL">
     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-      <Grid Width="450" Height="350" MouseLeftButtonUp="Logo_MouseLeftButtonUp">
+      <Grid Width="450" Height="330" MouseLeftButtonUp="Logo_MouseLeftButtonUp">
         <Ellipse x:Name="GlowOuter" Width="292" Height="292" Stroke="#153A2A"
                  StrokeThickness="2" Opacity="0.23" Visibility="Collapsed">
           <Ellipse.Effect><DropShadowEffect x:Name="GlowOuterEffect" Color="#39E58C"
@@ -354,23 +354,6 @@
     </TabControl>
 
     <StackPanel Grid.Row="2" Margin="0,10,0,0">
-      <Grid Width="660" HorizontalAlignment="Center" Margin="0,0,0,10">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="PC CONTROL" FontSize="10" FontWeight="Bold"
-                     Foreground="#E8F0ED"/>
-          <TextBlock x:Name="PcControlStatus" Text="Off · UI and voice actions disabled"
-                     FontSize="9" Foreground="#91A39C" Margin="0,3,0,0"/>
-        </StackPanel>
-        <ToggleButton x:Name="PcControlToggle" Grid.Column="1" Width="190"
-                      Content="PC CONTROL · OFF"
-                      Style="{StaticResource PcControlToggleStyle}"
-                      Click="PcControlToggle_Click"
-                      ToolTip="Enables or disables PC Control state only; it does not execute actions."/>
-      </Grid>
       <Grid Width="660" HorizontalAlignment="Center">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/>
@@ -398,6 +381,23 @@
               Margin="0,10,0,0" IsEnabled="False"
               ToolTip="Opt in to occasional, local-gated Gemini screen observations."
               Click="ScreenAwareness_Click"/>
+      <Grid Width="660" HorizontalAlignment="Center" Margin="0,10,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="PC CONTROL" FontSize="10" FontWeight="Bold"
+                     Foreground="#E8F0ED"/>
+          <TextBlock x:Name="PcControlStatus" Text="Off · UI and voice actions disabled"
+                     FontSize="9" Foreground="#91A39C" Margin="0,3,0,0"/>
+        </StackPanel>
+        <ToggleButton x:Name="PcControlToggle" Grid.Column="1" Width="190"
+                      Content="PC CONTROL · OFF"
+                      Style="{StaticResource PcControlToggleStyle}"
+                      Click="PcControlToggle_Click"
+                      ToolTip="Enables or disables PC Control state only; it does not execute actions."/>
+      </Grid>
       <TextBlock Text="F9 PUSH-TO-TALK · SAY 'HEY ELLIE' · CTRL+ALT+E PAUSE/RESUME" FontSize="8"
                  Foreground="#52625C" HorizontalAlignment="Center" Margin="0,12,0,0"/>
     </StackPanel>
