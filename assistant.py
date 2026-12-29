@@ -14,11 +14,10 @@ interrupts Ellie and starts a fresh recording. Stale replies are dropped.
 from __future__ import annotations
 
 import csv
+import io
 import logging
-import os
 import queue
 import re
-import tempfile
 import threading
 import time
 import wave
@@ -37,6 +36,11 @@ from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
 from sense_voice import SenseVoiceSTT, SenseVoiceError
+from screen_awareness import (
+    ForegroundWindow,
+    ScreenAwarenessWatcher,
+    parse_awareness_command,
+)
 from speech_to_text import SpeechToText, SpeechToTextError
 from tts import TTSPlayer, TTSError
 from wake_aliases import parse_wake_alias
@@ -85,6 +89,7 @@ _VISION_PATTERNS = (
     r"\bread\s+this\b",
     r"\bread\s+(?:my|the)\s+screen\b",
     r"\bwhat\s+do\s+you\s+see\b",
+    r"\bwhat\s+am\s+i\s+(?:doing|looking\s+at)\b",
     r"\bcheck\s+(?:my|the)?\s*screen\b",
     r"\bcheck\s+this\b",
     r"\bsee\s+(?:my|the)\s+screen\b",
@@ -192,30 +197,20 @@ def is_screen_vision_query(text: str) -> bool:
 
 
 def capture_screen_jpeg(max_width: int = 1280, quality: int = 75) -> bytes:
-    """Capture screen to a temp JPEG (max 1280px wide), read bytes, and always delete temp file."""
+    """Capture and downscale a screenshot as an in-memory JPEG."""
     from PIL import Image, ImageGrab
 
-    tmp_path = None
     try:
-        try:
-            image = ImageGrab.grab(all_screens=False)
-        except Exception:
-            image = ImageGrab.grab()
-        image = image.convert("RGB")
-        if image.width > max_width:
-            new_h = max(1, int(round(image.height * (max_width / image.width))))
-            image = image.resize((max_width, new_h), Image.Resampling.LANCZOS)
-        fd, tmp_path = tempfile.mkstemp(prefix="ellie_vision_", suffix=".jpg")
-        os.close(fd)
-        image.save(tmp_path, format="JPEG", quality=quality, optimize=True)
-        with open(tmp_path, "rb") as f:
-            return f.read()
-    finally:
-        if tmp_path:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+        image = ImageGrab.grab(all_screens=False)
+    except Exception:
+        image = ImageGrab.grab()
+    image = image.convert("RGB")
+    if image.width > max_width:
+        new_h = max(1, int(round(image.height * (max_width / image.width))))
+        image = image.resize((max_width, new_h), Image.Resampling.LANCZOS)
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=quality, optimize=True)
+    return output.getvalue()
 
 
 class EllieAssistant:
@@ -239,6 +234,14 @@ class EllieAssistant:
         self.chat = GeminiChat()
         self.memory = self.chat.memory
         self.local_chat = OllamaChat()
+        self._screen_vision_lock = threading.Lock()
+        self.screen_awareness = ScreenAwarenessWatcher(
+            capture=lambda: capture_screen_jpeg(max_width=1280, quality=70),
+            observe=self._observe_screen,
+            on_observation=self._queue_screen_observation,
+            on_idle_nag=self._queue_idle_nag,
+            on_error=self._show_screen_awareness_error,
+        )
         self.command_handler: LocalCommandHandler | None = None
         self.listener: AudioListener | None = None
 
@@ -263,6 +266,7 @@ class EllieAssistant:
     def request_stop(self) -> None:
         """Non-blocking stop request (safe from the HUD close handler / any thread)."""
         self._shutdown.set()
+        self.screen_awareness.stop()
         try:
             self.tts.stop()
         except Exception:
@@ -293,6 +297,13 @@ class EllieAssistant:
     def is_paused(self) -> bool:
         with self._gen_lock:
             return self._paused
+
+    @property
+    def is_screen_awareness_enabled(self) -> bool:
+        return self.screen_awareness.enabled
+
+    def toggle_screen_awareness(self) -> bool:
+        return self.screen_awareness.toggle()
 
     def _notify_paused(self, paused: bool) -> None:
         if self._on_paused_change is not None:
@@ -657,6 +668,7 @@ class EllieAssistant:
         try:
             if not self._startup():
                 return
+            self.screen_awareness.start()
             self._event_loop()
         except Exception:
             log.exception("Unexpected worker crash")
@@ -692,6 +704,7 @@ class EllieAssistant:
         )
 
     def _startup(self) -> bool:
+        self._sync_voice_hud()
         self.hud.set_status("Starting", "Starting up...")
 
         # 0) Warm the XTTS voice once in the background; Edge TTS is the fallback.
@@ -854,6 +867,67 @@ class EllieAssistant:
             if listener is not None:
                 listener.set_speaking_muted(False, cooldown_seconds=config.WAKE_POST_TTS_COOLDOWN_SECONDS)
 
+    def _observe_screen(self, image_bytes: bytes, window_title: str) -> str:
+        if not self.screen_awareness.enabled:
+            return "SKIP"
+        with self._screen_vision_lock:
+            return self.chat.observe_screen(image_bytes, window_title)
+
+    def _queue_screen_observation(self, observation: str, window: ForegroundWindow) -> None:
+        if self._shutdown.is_set() or not self.screen_awareness.enabled:
+            return
+        self._events.put(
+            ("screen_observation", self._current_gen(), observation, window.title, False)
+        )
+
+    def _queue_idle_nag(self, window: ForegroundWindow) -> None:
+        if self._shutdown.is_set() or not self.screen_awareness.enabled:
+            return
+        self._events.put(
+            ("screen_observation", self._current_gen(), "", window.title, True)
+        )
+
+    def _show_screen_awareness_error(self, message: str) -> None:
+        if self._shutdown.is_set():
+            return
+        self.hud.set_status("Error", "Screen awareness paused after a Gemini error.")
+        self.hud.set_reply(message)
+        self.hud.show("screen_awareness_error")
+
+    def _handle_screen_observation(
+        self, gen: int, observation: str, window_title: str, idle_nag: bool
+    ) -> None:
+        if (
+            self._shutdown.is_set()
+            or gen != self._current_gen()
+            or not self.screen_awareness.enabled
+        ):
+            return
+        if idle_nag:
+            prompt = (
+                f"Screen awareness noticed that the foreground window '{window_title}' has stayed "
+                "unchanged for 45 minutes. Make one gentle, short teasing companion comment in "
+                "English. Do not claim to know what the user did or assume they were unproductive."
+            )
+        else:
+            prompt = (
+                f"Opt-in screen awareness noticed this grounded detail: {observation} "
+                f"The foreground window title is '{window_title}'. React with one short, teasing "
+                "companion comment in English. Do not claim more than the observation supports."
+            )
+        self.hud.set_status("Thinking", "Reacting to what I noticed...")
+        try:
+            reply = self.chat.chat(prompt)
+        except GeminiError as exc:
+            self.screen_awareness.report_error(exc)
+            return
+        if gen != self._current_gen() or self._shutdown.is_set():
+            return
+        self.hud.set_reply(reply)
+        print(f"Ellie (screen awareness): {reply}")
+        self.hud.show("screen_awareness")
+        self._speak_reply(reply, gen)
+
     def _event_loop(self) -> None:
         last_idle_check = time.monotonic()
         while not self._shutdown.is_set():
@@ -890,6 +964,13 @@ class EllieAssistant:
                 message = "Timer done."
                 self.hud.set_reply(message)
                 self._speak_reply(message, self._current_gen())
+            elif kind == "screen_observation":
+                try:
+                    self._handle_screen_observation(
+                        event[1], event[2], event[3], event[4]
+                    )
+                except Exception:
+                    log.exception("Error while processing a screen-awareness observation")
             elif kind == "utterance":
                 try:
                     self._process_utterance(event[1], event[2])
@@ -965,6 +1046,125 @@ class EllieAssistant:
             self.hud.set_status("Error", "Audio listener stopped. Restart Ellie.")
             self.hud.show("runtime_error")
 
+    # ------------------------------------------------------ manual voice switch
+    def _sync_voice_hud(self) -> None:
+        setter = getattr(self.hud, "set_voice_status", None)
+        if not callable(setter):
+            return
+        try:
+            setter(self.tts.voice_mode, bool(self.tts.voice_locked))
+        except Exception:  # noqa: BLE001
+            log.debug("Could not sync voice mode to HUD", exc_info=True)
+
+    def _speak_voice_transition_line(self, text: str, gen: int) -> None:
+        if self._shutdown.is_set() or gen != self._current_gen():
+            return
+        epoch = self.tts.epoch
+        if gen != self._current_gen():
+            return
+        self.hud.set_reply(text)
+        print(f"Ellie (voice): {text}")
+        hotkey = config.HOTKEY.upper()
+        self.hud.set_status("Speaking", f"Say 'Hey {config.APP_NAME}' or press {hotkey} to interrupt")
+        self.hud.show("speaking")
+        self._speak_with_wake_mute(text, epoch)
+
+    def _handle_voice_switch_command(self, requested: str, gen: int) -> None:
+        current = self.tts.voice_mode
+        log.info(
+            "VOICE_SWITCH requested=%s current=%s locked=%s",
+            requested,
+            current,
+            bool(self.tts.voice_locked),
+        )
+        popup_debug.event(
+            "VOICE_SWITCH",
+            requested=requested,
+            current=current,
+            locked=bool(self.tts.voice_locked),
+        )
+        if requested == current:
+            reply = "Already on Edge." if requested == "edge" else "I'm already in my real voice."
+            self.hud.set_reply(reply)
+            print(f"Ellie (voice): {reply}")
+            self._speak_reply(reply, gen)
+            return
+        if requested == "edge":
+            self._voice_switch_to_edge(gen)
+        else:
+            self._voice_switch_to_xtts(gen)
+
+    def _voice_switch_to_edge(self, gen: int) -> None:
+        # a. Flush/cancel the current TTS sentence queue.
+        try:
+            self.tts.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("TTS stop failed before Edge switch", exc_info=True)
+
+        # b. Speak in XTTS and wait until playback finishes.
+        self._speak_voice_transition_line("Fine. Switching to Edge, freeing your GPU.", gen)
+
+        # c. Only after speech finishes, unload XTTS and free GPU memory.
+        vram_before = self.tts.get_vram_mib()
+        try:
+            self.tts.unload_xtts()
+        except Exception:  # noqa: BLE001
+            log.exception("VOICE_SWITCH failed to unload XTTS")
+        vram_after = self.tts.get_vram_mib()
+        log.info(
+            "VOICE_SWITCH edge; XTTS unloaded (VRAM %.0f -> %.0f MiB).",
+            vram_before,
+            vram_after,
+        )
+
+        # d. Lock voice mode to Edge (RAM only).
+        self.tts.set_voice_mode("edge", locked=True)
+        self._sync_voice_hud()
+        # e. Future replies use the existing Edge TTS path via TTSPlayer.voice_mode.
+        if self._shutdown.is_set():
+            return
+        self._start_followup(gen)
+
+    def _voice_switch_to_xtts(self, gen: int) -> None:
+        # a. Flush/cancel the current TTS sentence queue.
+        try:
+            self.tts.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("TTS stop failed before XTTS switch", exc_info=True)
+
+        # b. Speak in Edge (current voice mode is Edge).
+        self._speak_voice_transition_line("Loading my real voice, give me a sec.", gen)
+        if self._shutdown.is_set():
+            return
+
+        # c. Load/warm XTTS with the existing worker loader and voice_config.json.
+        self.hud.set_status("Loading", "Loading XTTS voice...")
+        self._sync_voice_hud()
+        try:
+            loaded = self.tts.load_xtts_and_wait(
+                timeout=float(config.XTTS_READY_TIMEOUT_SECONDS)
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("VOICE_SWITCH failed while loading XTTS")
+            loaded = False
+        if not loaded:
+            log.error("VOICE_SWITCH xtts failed; staying locked on Edge.")
+            if not self._shutdown.is_set() and gen == self._current_gen():
+                self._speak_voice_transition_line(
+                    "I couldn't load my real voice. Staying on Edge.", gen
+                )
+                self._sync_voice_hud()
+                self._start_followup(gen)
+            return
+
+        # d. Unlock in XTTS mode (RAM only).
+        self.tts.set_voice_mode("xtts", locked=False)
+        self._sync_voice_hud()
+
+        # e. Speak the confirmation in XTTS.
+        self._speak_voice_transition_line("Back. Missed me?", gen)
+        self._start_followup(gen)
+
     # ------------------------------------------------------- utterance handling
     def _process_utterance(self, gen: int, audio, *, typed_text: str | None = None) -> None:
         if gen != self._current_gen():
@@ -989,7 +1189,7 @@ class EllieAssistant:
             text = " ".join((transcript.text or "").split()).strip()
         else:
             text = " ".join(typed_text.split()).strip()
-            self.hud.set_status("Thinking", "Processing typed command...")
+            self.hud.set_status("Executing", "Processing typed command...")
 
         if gen != self._current_gen() or self._shutdown.is_set():
             return
@@ -1025,7 +1225,7 @@ class EllieAssistant:
         print(f"You: {text}")
         if typed_text is None:
             log.info("Transcript review started (generation=%s).", gen)
-            self.hud.set_status("Listening", "Review transcript — auto-sends in 2 seconds")
+            self.hud.set_status("Reviewing", "Review transcript — auto-sends in 2 seconds")
             self.hud.review_transcript(text, gen, _TRANSCRIPT_REVIEW_SECONDS)
             return
 
@@ -1060,6 +1260,18 @@ class EllieAssistant:
             self.hud.hide()
             return
 
+        # ---- MANUAL VOICE SWITCH (local, never calls a model) -----------------
+        requested_voice = model_control.parse_voice_switch_command(text)
+        if requested_voice is not None:
+            self._handle_voice_switch_command(requested_voice, gen)
+            return
+        legacy_voice_cmd = model_control.parse_voice_command(text)
+        if legacy_voice_cmd is not None:
+            self._handle_voice_switch_command(
+                "edge" if legacy_voice_cmd == "unload" else "xtts", gen
+            )
+            return
+
         # ---- MODEL MODE SWITCH (local, never calls a model) -------------------
         requested_mode = model_control.parse_mode_command(text)
         if requested_mode is not None:
@@ -1077,46 +1289,72 @@ class EllieAssistant:
             self._speak_reply(reply, gen)
             return
 
-        # ---- SCREEN VISION (explicit trigger only, temp JPEG deleted) --------
+        # ---- SCREEN AWARENESS TOGGLE (local, never calls a model) -------------
+        awareness_request = parse_awareness_command(text)
+        if awareness_request is not None:
+            enabled = self.screen_awareness.set_enabled(awareness_request)
+            reply = (
+                "Screen awareness is on. I only inspect a changed window when it's safe."
+                if enabled
+                else "Screen awareness is off. I won't capture your screen."
+            )
+            if gen != self._current_gen() or self._shutdown.is_set():
+                return
+            self.hud.set_reply(reply)
+            print(f"Ellie (screen awareness): {reply}")
+            self._speak_reply(reply, gen)
+            return
+
+        # ---- SCREEN VISION (explicit request, in-memory JPEG only) ------------
         if is_screen_vision_query(text):
-            vision_mode = model_control.get_mode()
-            if vision_mode == "qwen" or (
-                vision_mode == "auto" and not model_control.is_online()
-            ):
-                if vision_mode == "qwen":
-                    msg = (
-                        "Qwen mode's on, and Qwen's blind to screens. "
-                        "Switch to Gemini or auto."
-                    )
+            log.info("VISION_TRIGGER (generation=%s).", gen)
+            try:
+                window, image_bytes, gate_message = self.screen_awareness.capture_for_user()
+            except Exception as exc:
+                log.error("VISION_CAPTURE_ERROR (generation=%s): %s", gen, exc)
+                if isinstance(exc, GeminiError):
+                    self.screen_awareness.report_error(exc)
                 else:
-                    msg = (
-                        "I'm offline, so I can't see your screen. "
-                        "Qwen can't see images either."
-                    )
-                log.info("VISION_SKIPPED (mode=%s, reason=%s).", vision_mode, "forced" if vision_mode == "qwen" else "offline")
+                    self.hud.set_status("Error", "Could not capture the screen.")
+                    self.hud.set_reply(str(exc))
+                    self.hud.show("screen_awareness_error")
+                self._speak_reply(str(exc), gen)
+                return
+            if window is None or image_bytes is None:
+                msg = gate_message or "I couldn't safely capture the screen."
+                log.info("VISION_SKIPPED (reason=%s).", msg)
                 self.hud.set_reply(msg)
                 self._speak_reply(msg, gen)
                 return
-            log.info("VISION_TRIGGER (generation=%s).", gen)
-            if not self.chat.is_configured:
-                msg = "No Gemini API key in the dot env file. I can't see your screen without it."
+            if not self.screen_awareness.enabled:
+                msg = "Screen awareness was turned off, so I discarded that screenshot."
                 self.hud.set_reply(msg)
                 self._speak_reply(msg, gen)
                 return
             self.hud.set_status("Looking", "Looking at your screen...")
             self.hud.show("vision")
             try:
-                image_bytes = capture_screen_jpeg(max_width=1280, quality=75)
                 log.info("VISION_CAPTURE_OK (bytes=%d, generation=%s).", len(image_bytes), gen)
-                reply = self.chat.chat_with_image(text, image_bytes, mime_type="image/jpeg")
+                with self._screen_vision_lock:
+                    reply = self.chat.chat_with_image(
+                        text,
+                        image_bytes,
+                        mime_type="image/jpeg",
+                        window_title=window.title,
+                    )
+                self.screen_awareness.report_success()
                 log.info("VISION_REPLY_OK (chars=%d, generation=%s).", len(reply), gen)
             except Exception as exc:
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
                 log.error("VISION_ERROR (generation=%s): %s", gen, exc)
-                fallback = "Wow. Asked me to look, then blindfolded me. Try again."
-                self.hud.set_reply(fallback)
-                self._speak_reply(fallback, gen)
+                if isinstance(exc, GeminiError):
+                    self.screen_awareness.report_error(exc)
+                else:
+                    self.hud.set_status("Error", "Gemini screen request failed.")
+                    self.hud.set_reply(str(exc))
+                    self.hud.show("screen_awareness_error")
+                self._speak_reply(getattr(exc, "spoken", str(exc)), gen)
                 return
             if gen != self._current_gen() or self._shutdown.is_set():
                 return
@@ -1126,42 +1364,6 @@ class EllieAssistant:
             return
 
         # ---- LOCAL COMMANDS FIRST (never calls Gemini) ----------------------
-        voice_cmd = model_control.parse_voice_command(text)
-        if voice_cmd is not None:
-            if voice_cmd == "unload":
-                if self.tts._xtts_state == "idle":
-                    reply = "Voice model is already unloaded."
-                else:
-                    vram_before = self.tts.get_vram_mib()
-                    self.tts.unload_xtts()
-                    vram_after = self.tts.get_vram_mib()
-                    reply = f"Voice unloaded. VRAM: {vram_before:.0f}MB -> {vram_after:.0f}MB."
-                if gen != self._current_gen() or self._shutdown.is_set():
-                    return
-                self.hud.set_reply(reply)
-                self.hud.set_status("Idle", "Voice model unloaded")
-                print(f"Ellie (voice): {reply}")
-                self._speak_reply(reply, gen)
-                return
-            elif voice_cmd == "load":
-                if self.tts._xtts_state == "ready":
-                    reply = "Voice model is already loaded."
-                else:
-                    self.hud.set_status("Loading", "Loading voice model...")
-                    self.tts.preload()
-                    def _wait_for_voice():
-                        if self.tts._xtts_ready_event.wait(timeout=60):
-                            if self.tts._xtts_state == "ready":
-                                self.hud.set_reply("Voice model ready.")
-                                self.tts.speak("ready")
-                    threading.Thread(target=_wait_for_voice, daemon=True).start()
-                    reply = "Loading voice model now."
-                if gen != self._current_gen() or self._shutdown.is_set():
-                    return
-                self.hud.set_reply(reply)
-                self._speak_reply(reply, gen)
-                return
-
         if self.command_handler is None:
             try:
                 self.command_handler = self._make_command_handler()
@@ -1170,7 +1372,7 @@ class EllieAssistant:
                 self.command_handler = None
 
         if self.command_handler is not None:
-            self.hud.set_status("Thinking", "Running local command...")
+            self.hud.set_status("Executing", "Running local command...")
             result: CommandResult = self.command_handler.handle(text)
             if result.handled:
                 reply = " ".join((result.message or "Done.").split())

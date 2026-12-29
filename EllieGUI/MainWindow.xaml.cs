@@ -27,10 +27,12 @@ public partial class MainWindow : Window
     private const int QuitBackendCommand = 1003;
     private const int FocusHudCommand = 1004;
     private const int ReloadPopupPositionCommand = 1005;
+    private const int ToggleScreenAwarenessCommand = 1006;
     private const int BackendPausedFlag = 1;
     private const int BackendReadyFlag = 2;
     private const int BackendStartupCompleteFlag = 4;
     private const int BackendStartupFailedFlag = 8;
+    private const int BackendScreenAwarenessFlag = 16;
     private const int MaxAutomaticRestarts = 4;
     private const double BackendStartupTimeoutSeconds = 180;
     private readonly DispatcherTimer _bootTimer;
@@ -188,7 +190,8 @@ public partial class MainWindow : Window
     private void BootTimer_Tick(object? sender, EventArgs e)
     {
         var responding = TryGetBackendState(
-            out var processId, out var paused, out var ready, out var startupComplete,
+            out var processId, out var paused, out var screenAwarenessEnabled,
+            out var ready, out var startupComplete,
             out var startupFailed,
             out var trayFound, out var failureReason);
         if (responding)
@@ -197,7 +200,7 @@ public partial class MainWindow : Window
             _healthFailures = 0;
             if (ready)
             {
-                SetReadyState(paused);
+                SetReadyState(paused, screenAwarenessEnabled);
                 return;
             }
             if (startupComplete
@@ -270,14 +273,15 @@ public partial class MainWindow : Window
         }
 
         var responding = TryGetBackendState(
-            out var processId, out var paused, out var ready, out var startupComplete,
+            out var processId, out var paused, out var screenAwarenessEnabled,
+            out var ready, out var startupComplete,
             out var startupFailed,
             out _, out var failureReason);
         if (responding && ready)
         {
             _backendPid = processId;
             _healthFailures = 0;
-            SetReadyState(paused);
+            SetReadyState(paused, screenAwarenessEnabled);
             return;
         }
 
@@ -635,6 +639,7 @@ public partial class MainWindow : Window
     private static bool TryGetBackendState(
         out int processId,
         out bool paused,
+        out bool screenAwarenessEnabled,
         out bool ready,
         out bool startupComplete,
         out bool startupFailed,
@@ -645,6 +650,7 @@ public partial class MainWindow : Window
         trayFound = trayWindow != IntPtr.Zero;
         processId = 0;
         paused = false;
+        screenAwarenessEnabled = false;
         ready = false;
         startupComplete = false;
         startupFailed = false;
@@ -683,6 +689,7 @@ public partial class MainWindow : Window
 
         var flags = result.ToInt64();
         paused = (flags & BackendPausedFlag) != 0;
+        screenAwarenessEnabled = (flags & BackendScreenAwarenessFlag) != 0;
         ready = (flags & BackendReadyFlag) != 0;
         startupComplete = (flags & BackendStartupCompleteFlag) != 0;
         startupFailed = (flags & BackendStartupFailedFlag) != 0;
@@ -696,7 +703,7 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private void SetReadyState(bool paused)
+    private void SetReadyState(bool paused, bool screenAwarenessEnabled)
     {
         _bootTimer.Stop();
         BootPanel.Visibility = Visibility.Collapsed;
@@ -714,6 +721,16 @@ public partial class MainWindow : Window
         PauseButton.IsEnabled = true;
         PauseButton.Content = paused ? "RESUME" : "PAUSE";
         StopButton.IsEnabled = true;
+        ScreenAwarenessButton.IsEnabled = true;
+        ScreenAwarenessButton.Content = screenAwarenessEnabled
+            ? "SCREEN AWARENESS: ON"
+            : "SCREEN AWARENESS: OFF";
+        ScreenAwarenessButton.Background = new SolidColorBrush(screenAwarenessEnabled
+            ? MediaColor.FromRgb(57, 229, 140)
+            : MediaColor.FromRgb(23, 35, 41));
+        ScreenAwarenessButton.Foreground = new SolidColorBrush(screenAwarenessEnabled
+            ? MediaColor.FromRgb(7, 18, 12)
+            : MediaColor.FromRgb(232, 240, 237));
         if (!changed)
             return;
         ApplyState(paused ? "Paused" : "Idle");
@@ -737,6 +754,8 @@ public partial class MainWindow : Window
         PauseButton.IsEnabled = false;
         PauseButton.Content = "PAUSE";
         StopButton.IsEnabled = false;
+        ScreenAwarenessButton.IsEnabled = false;
+        ScreenAwarenessButton.Content = "SCREEN AWARENESS: OFF";
         ApplyState("Offline");
         SetStatus("Offline", StateBrushColor("Offline"));
         CenterHeadline.Text = "ELLIE IS OFFLINE";
@@ -751,6 +770,7 @@ public partial class MainWindow : Window
         BootButton.IsEnabled = false;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Restarting");
         SetStatus("Backend restarting", StateBrushColor("Restarting"));
         CenterHeadline.Text = "BACKEND RESTARTING";
@@ -767,6 +787,7 @@ public partial class MainWindow : Window
         BootButton.Foreground = new SolidColorBrush(MediaColor.FromRgb(7, 18, 12));
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Restarting");
         SetStatus("Backend down", StateBrushColor("Restarting"));
         CenterHeadline.Text = "BACKEND IS DOWN";
@@ -796,6 +817,7 @@ public partial class MainWindow : Window
         BootButton.IsEnabled = true;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        ScreenAwarenessButton.IsEnabled = false;
         ApplyState("Offline");
         SetStatus("Startup error", MediaColor.FromRgb(255, 93, 93));
         CenterHeadline.Text = "ELLIE COULD NOT START";
@@ -811,6 +833,15 @@ public partial class MainWindow : Window
             PostMessageW(trayWindow, WmCommand, (IntPtr)ToggleListeningCommand, IntPtr.Zero);
     }
 
+    private void ScreenAwareness_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_ready)
+            return;
+        var trayWindow = FindTrayWindow();
+        if (trayWindow != IntPtr.Zero)
+            PostMessageW(trayWindow, WmCommand, (IntPtr)ToggleScreenAwarenessCommand, IntPtr.Zero);
+    }
+
     private void Stop_Click(object sender, RoutedEventArgs e)
     {
         if (!_ready || System.Windows.MessageBox.Show(this,
@@ -824,6 +855,7 @@ public partial class MainWindow : Window
         _stopping = true;
         PauseButton.IsEnabled = false;
         StopButton.IsEnabled = false;
+        ScreenAwarenessButton.IsEnabled = false;
         SetStatus("Stopping", MediaColor.FromRgb(244, 189, 88));
         CenterHeadline.Text = "ELLIE IS STOPPING";
         CenterDetail.Text = "Waiting for voice services to shut down.";

@@ -306,6 +306,11 @@
                 Foreground="#FF8C91" IsEnabled="False" Margin="8,0,0,0"
                 Click="Stop_Click"/>
       </Grid>
+      <Button x:Name="ScreenAwarenessButton" Content="SCREEN AWARENESS: OFF"
+              Style="{StaticResource ButtonBase}" Width="230" Padding="14,9"
+              Margin="0,10,0,0" IsEnabled="False"
+              ToolTip="Opt in to occasional, local-gated Gemini screen observations."
+              Click="ScreenAwareness_Click"/>
       <TextBlock Text="F9 PUSH-TO-TALK · SAY 'HEY ELLIE' · CTRL+ALT+E PAUSE/RESUME" FontSize="8"
                  Foreground="#52625C" HorizontalAlignment="Center" Margin="0,12,0,0"/>
     </StackPanel>

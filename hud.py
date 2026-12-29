@@ -28,8 +28,10 @@ STATE_COLORS = {
     "Idle": GREY,
     "Paused": AMBER,
     "Listening": "#63d8ff",
+    "Reviewing": "#63d8ff",
     "Looking": BLUE,
     "Thinking": "#b28aff",
+    "Executing": "#b28aff",
     "Speaking": "#44e0b8",
     "Error": RED,
 }
@@ -39,15 +41,23 @@ STATE_DEFAULT_DETAIL = {
     "Idle": "Say 'Hey Ellie' or press the hotkey",
     "Paused": "Paused — press Ctrl+Alt+E to resume",
     "Listening": "Say 'Hey Ellie' or press the hotkey",
+    "Reviewing": "Review transcript...",
     "Looking": "Looking at your screen...",
     "Thinking": "Working on it...",
+    "Executing": "Running command...",
     "Speaking": "Replying...",
     "Error": "",
 }
 
 WELCOME_TRANSCRIPT = f"Say 'Hey {config.APP_NAME}' or press {config.HOTKEY.upper()} to talk."
 WELCOME_REPLY = "Hey, I'm Ellie. What's up?"
-_ALLOWED_SHOW_REASONS = {"wake_word", "f9"}
+_ALLOWED_SHOW_REASONS = {
+    "wake_word",
+    "f9",
+    "vision",
+    "screen_awareness",
+    "screen_awareness_error",
+}
 
 
 class _WpfPopup:
@@ -156,6 +166,7 @@ class HUD:
         self._current_state = "Starting"
         self._status_color = GREY
         self._status_detail = STATE_DEFAULT_DETAIL["Starting"]
+        self._voice_status = "Voice: XTTS"
         self._transcript = WELCOME_TRANSCRIPT
         self._reply = WELCOME_REPLY
         self._countdown_end = 0.0
@@ -178,7 +189,7 @@ class HUD:
             self._renderer = None
             log.exception("Could not start Ellie popup renderer")
         self._send_renderer(
-            {"type": "status", "status": self._current_state, "detail": self._status_detail}
+            {"type": "status", "status": self._current_state, "detail": self._format_status_detail()}
         )
         self._send_popup_anchor()
         self._send_renderer({"type": "transcript", "text": self._transcript, "heard": False})
@@ -268,6 +279,17 @@ class HUD:
     def set_voice_hint(self, text: str) -> None:
         pass
 
+    def set_voice_status(self, mode: str, locked: bool = False) -> None:
+        self._queue.put(("voice_status", str(mode or "xtts"), bool(locked)))
+
+    def _format_status_detail(self) -> str:
+        detail = self._status_detail or ""
+        if not detail:
+            return self._voice_status
+        if self._voice_status in detail:
+            return detail
+        return f"{detail} | {self._voice_status}"
+
     def set_typed_command_handler(self, handler: Callable[[str], None]) -> None:
         self._on_typed_command = handler
 
@@ -290,6 +312,17 @@ class HUD:
                 kind, value, extra = self._queue.get_nowait()
                 if kind == "status":
                     self._apply_status(value, extra)
+                elif kind == "voice_status":
+                    self._voice_status = (
+                        "Voice: Edge (locked)" if extra else "Voice: XTTS"
+                    )
+                    self._send_renderer(
+                        {
+                            "type": "status",
+                            "status": self._current_state,
+                            "detail": self._format_status_detail(),
+                        }
+                    )
                 elif kind == "transcript":
                     self._transcript = value or "…"
                     self._send_renderer(
@@ -297,6 +330,10 @@ class HUD:
                     )
                 elif kind == "transcript_review":
                     generation, seconds = extra
+                    self._countdown_end = 0.0
+                    self._countdown_total = 0.0
+                    self._countdown_detail = ""
+                    self._send_renderer({"type": "countdown_clear"})
                     self._transcript = value or "…"
                     self._review_generation = generation
                     if not self._visible:
@@ -386,7 +423,11 @@ class HUD:
                 self._countdown_detail = detail
                 self._status_detail = detail
                 self._send_renderer(
-                    {"type": "status", "status": self._current_state, "detail": detail}
+                    {
+                        "type": "status",
+                        "status": self._current_state,
+                        "detail": self._format_status_detail(),
+                    }
                 )
         if remaining <= 0.0:
             self._countdown_end = 0.0
@@ -464,8 +505,16 @@ class HUD:
         self._current_state = state
         self._status_color = STATE_COLORS[state]
         self._status_detail = detail or STATE_DEFAULT_DETAIL.get(state, "")
+        if state != "Listening":
+            self._countdown_end = 0.0
+            self._countdown_total = 0.0
+            self._countdown_detail = ""
         self._send_renderer(
-            {"type": "status", "status": self._current_state, "detail": self._status_detail}
+            {
+                "type": "status",
+                "status": self._current_state,
+                "detail": self._format_status_detail(),
+            }
         )
 
     def _watch_external_close(self) -> None:

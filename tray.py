@@ -66,6 +66,7 @@ ID_MODE_GEMINI = 1011
 ID_MODE_QWEN = 1012
 ID_FOCUS_HUD = 1004
 ID_RELOAD_POPUP_POSITION = 1005
+ID_TOGGLE_SCREEN_AWARENESS = 1006
 _MODE_MENU_IDS = {
     "auto": ID_MODE_AUTO,
     "gemini": ID_MODE_GEMINI,
@@ -226,6 +227,7 @@ class TrayController:
         on_focus_hud: Callable[[], None] | None = None,
         on_reload_popup_position: Callable[[], None] | None = None,
         on_health_query: Callable[[], int] | None = None,
+        on_toggle_screen_awareness: Callable[[], None] | None = None,
         initial_mode: str = "auto",
         on_mode_change: Callable[[str], None] | None = None,
         paused_toggle_label: str = "Start listening",
@@ -241,6 +243,7 @@ class TrayController:
         self._on_focus_hud = on_focus_hud
         self._on_reload_popup_position = on_reload_popup_position
         self._on_health_query = on_health_query or (lambda: 0)
+        self._on_toggle_screen_awareness = on_toggle_screen_awareness
         self._on_mode_change = on_mode_change
         self._paused_toggle_label = paused_toggle_label
         mode = str(initial_mode or "auto").strip().lower()
@@ -401,7 +404,7 @@ class TrayController:
             with self._lock:
                 paused = self._paused
             try:
-                health_flags = int(self._on_health_query()) & 0x6
+                health_flags = int(self._on_health_query()) & 0x16
             except Exception:
                 log.exception("Backend health query failed")
                 health_flags = 0
@@ -464,6 +467,13 @@ class TrayController:
                 threading.Thread(
                     target=self._safe_call,
                     args=(self._on_reload_popup_position, "reload_popup_position"),
+                    daemon=True,
+                ).start()
+                return 0
+            if cmd == ID_TOGGLE_SCREEN_AWARENESS and self._on_toggle_screen_awareness is not None:
+                threading.Thread(
+                    target=self._safe_call,
+                    args=(self._on_toggle_screen_awareness, "toggle_screen_awareness"),
                     daemon=True,
                 ).start()
                 return 0

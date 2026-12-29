@@ -379,6 +379,7 @@ class GeminiChat:
         user_text: str,
         image_bytes: bytes,
         mime_type: str = "image/jpeg",
+        window_title: str = "",
     ) -> str:
         """Send a screenshot + spoken question to Gemini Vision with personality/memory."""
         user_text = " ".join((user_text or "").split()).strip() or "What's on my screen?"
@@ -415,7 +416,8 @@ class GeminiChat:
 
         contents = self._history_contents(types)
         image_part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-        text_part = types.Part.from_text(text=user_text)
+        title_context = f"Foreground window title: {window_title}\n" if window_title else ""
+        text_part = types.Part.from_text(text=f"{title_context}User question: {user_text}")
         user_content = types.Content(role="user", parts=[image_part, text_part])
 
         log.info("Gemini vision request (%s), history messages=%d", self._model_name, len(self._history))
@@ -442,6 +444,56 @@ class GeminiChat:
         # Store text-only summary in rolling history (never store raw image bytes in history).
         self._history.append({"role": "user", "text": f"[Screen view] {user_text}"})
         self._history.append({"role": "model", "text": reply})
+        return reply
+
+    def observe_screen(self, image_bytes: bytes, window_title: str) -> str:
+        """Return one brief opt-in screen observation, or the exact sentinel SKIP."""
+        if not self.is_configured:
+            raise GeminiNotConfiguredError(self._missing_key_message())
+        if not image_bytes:
+            raise GeminiRequestError("Screen capture came back empty. Try again.")
+
+        client = self._get_client()
+        try:
+            from google.genai import types
+        except Exception as exc:  # pragma: no cover
+            raise GeminiNotConfiguredError("The google-genai package is not installed.") from exc
+
+        prompt = (
+            "Screen awareness is explicitly enabled by the user. Inspect this screenshot and its "
+            "foreground window title. Return exactly one short, grounded observation about the "
+            "app, activity, or something notable or mildly funny. Do not infer private facts or "
+            "invent details. If there is nothing notable to comment on, return exactly SKIP."
+        )
+        contents = types.Content(
+            role="user",
+            parts=[
+                types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+                types.Part.from_text(text=f"{prompt}\nForeground window title: {window_title}"),
+            ],
+        )
+        try:
+            response = client.models.generate_content(
+                model=self._model_name,
+                contents=[contents],
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        f"{config.SYSTEM_PROMPT}\n\n"
+                        "Screen inspection is permitted only because the user enabled screen "
+                        "awareness. Return only the requested observation or SKIP."
+                    ),
+                    max_output_tokens=min(config.GEMINI_MAX_OUTPUT_TOKENS, 100),
+                    temperature=0.5,
+                ),
+            )
+        except Exception as exc:
+            error = self._error_from_exception(exc)
+            log.error("Gemini screen-awareness request failed: %s", str(error))
+            raise error from exc
+
+        reply = _clean_reply(getattr(response, "text", None) or "")
+        if not reply:
+            raise GeminiRequestError("Gemini API error: the screen observer returned an empty response.")
         return reply
 
 

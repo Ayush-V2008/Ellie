@@ -1,4 +1,18 @@
 {
   "mode": "gemini",
-  "popup_panel_side": "RIGHT"
+  "popup_anchor_x": 0.4770833333333333,
+  "popup_anchor_y": 0.8231481481481481,
+  "popup_panel_side": "RIGHT",
+  "screen_awareness_enabled": false,
+  "screen_awareness_blocklist": [
+    "1password.exe",
+    "bitwarden.exe",
+    "dashlane.exe",
+    "enpass.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "lastpass.exe",
+    "nordpass.exe",
+    "roboform.exe"
+  ]
 }

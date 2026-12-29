@@ -19,6 +19,7 @@ chats with you through Google Gemini like a close, casual friend.
 | **Speech to text** | Local faster-whisper `base` (int8, CPU); fixed to English (`language='en'`), no auto-detect. |
 | **Local commands** | Time, date, volume, mute, screenshot, web search, open/close apps — handled offline, **no API call**. |
 | **Free chat** | Anything that isn’t a local command goes to **Google Gemini** with a rolling 6-message history. |
+| **Screen awareness** | Optional and off by default; locally watches foreground app/title and sends an in-memory screenshot to Gemini only after a meaningful window change or an explicit request. |
 | **Female voice** | edge-tts `en-IN-NeerjaNeural` (English-only) with pygame playback. |
 | **Interruptible** | Say “Hey Ellie” or press F9 while she’s talking to interrupt and give a new command. |
 | **Always-on-top HUD** | Small dark status window showing what you said and Ellie’s reply. |
@@ -127,6 +128,24 @@ These are matched locally, before Gemini is ever considered:
 
 Anything else goes to Gemini. If a local command matches but the app can’t be found, Ellie tells you — she doesn’t silently forward it to Gemini.
 
+### Optional screen awareness
+
+Screen awareness is **off by default**. Enable it from the Ellie control panel or
+say **“start watching”**; say **“stop watching”** to turn it off. While enabled,
+Ellie checks the foreground process and title locally every five seconds, but
+captures only after a meaningful window change and at most once per minute.
+Screenshots are downscaled to at most 1280 pixels wide, JPEG-encoded in memory,
+and sent only to the configured Gemini model; they are never saved to disk.
+Unprompted comments are limited to one every three minutes. A 45-minute
+unchanged window can prompt one gentle nudge before its timer resets.
+
+Ellie does not capture while the screen is locked, a fullscreen window is
+active, or the foreground process is blocklisted. The default process blocklist
+is in `config.json` under `screen_awareness_blocklist`; add executable names
+there to customize it. “Look at my screen” and similar requests bypass the
+capture cooldown, but not the master toggle or privacy gates. Vision API errors
+are shown directly and are not routed to another brain.
+
 ---
 
 ## Chat with Gemini
@@ -146,8 +165,9 @@ Anything else goes to Gemini. If a local command matches but the app can’t be 
 |---|---|
 | `ellie.py` | Entry point: console/DPI setup, HUD on the Tk main thread, signal handling, clean shutdown |
 | `config.py` | Central configuration: key loading from `.env`, model names, persona prompt, wake-word tuning, audio/recording/TTS/HUD settings |
-| `config.json` | Local app settings, including the popup's saved primary-work-area anchor (`popup_anchor_x` / `popup_anchor_y`) |
+| `config.json` | Local app settings, including popup placement and the screen-awareness toggle / process blocklist |
 | `assistant.py` | `EllieAssistant` orchestrator: startup, event loop, generation tokens (interrupt handling), local-command-first routing, Gemini errors, TTS |
+| `screen_awareness.py` | Opt-in foreground watcher, safety gates, cooldowns, and ephemeral screenshot scheduling |
 | `audio.py` | Microphone listener thread: openWakeWord, F9 polling (Win32 `GetAsyncKeyState`), silence-based recording, generation handoff |
 | `wake_word.py` | `WakeWordDetector` around openWakeWord ONNX: loads `wakewords/hey_ellie_v0.1.onnx` + shared feature models, threshold/streak/debounce logic, silence-safe reset |
 | `speech_to_text.py` | faster-whisper wrapper (lazy load, thread-safe, English fixed) |

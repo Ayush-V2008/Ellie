@@ -261,6 +261,10 @@ def main() -> int:
         if hud is not None:
             hud.reload_popup_anchor()
 
+    def on_toggle_screen_awareness() -> None:
+        if assistant is not None:
+            assistant.toggle_screen_awareness()
+
     def on_health_query() -> int:
         listener = assistant.listener if assistant is not None else None
         if listener is None:
@@ -269,6 +273,7 @@ def main() -> int:
             (2 if listener.is_healthy else 0)
             | (4 if listener.startup_complete else 0)
             | (8 if listener.startup_failed else 0)
+            | (16 if assistant is not None and assistant.is_screen_awareness_enabled else 0)
         )
 
     def should_close() -> bool:
@@ -317,6 +322,7 @@ def main() -> int:
         on_focus_hud=on_focus_hud,
         on_reload_popup_position=on_reload_popup_position,
         on_health_query=on_health_query,
+        on_toggle_screen_awareness=on_toggle_screen_awareness,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",

@@ -5,6 +5,7 @@ The selected mode is persisted in ``config.json`` next to this file.
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -20,6 +21,17 @@ log = logging.getLogger(__name__)
 
 MODES = ("auto", "gemini", "qwen")
 DEFAULT_MODE = "gemini"
+DEFAULT_SCREEN_AWARENESS_BLOCKLIST = (
+    "1password.exe",
+    "bitwarden.exe",
+    "dashlane.exe",
+    "enpass.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "lastpass.exe",
+    "nordpass.exe",
+    "roboform.exe",
+)
 CONFIG_PATH = Path(config.BASE_DIR) / "config.json"
 
 ONLINE_CACHE_SECONDS = 30.0
@@ -60,16 +72,50 @@ def _load_mode_from_disk() -> str:
 def _write_mode(mode: str) -> None:
     data = _read_config()
     data["mode"] = mode
+    _write_config(data)
+
+
+def _write_config(data: dict) -> bool:
     tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
     try:
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, CONFIG_PATH)
+        return True
     except Exception as exc:
-        log.warning("Could not save mode to %s: %s", CONFIG_PATH, exc)
+        log.warning("Could not save settings to %s: %s", CONFIG_PATH, exc)
         try:
             tmp.unlink(missing_ok=True)
         except Exception:
             pass
+        return False
+
+
+def get_screen_awareness_enabled() -> bool:
+    with _state_lock:
+        return _read_config().get("screen_awareness_enabled") is True
+
+
+def set_screen_awareness_enabled(enabled: bool) -> bool:
+    if not isinstance(enabled, bool):
+        raise TypeError("screen awareness enabled must be a boolean")
+    with _state_lock:
+        data = _read_config()
+        data["screen_awareness_enabled"] = enabled
+        if not _write_config(data):
+            raise OSError(f"Could not save screen awareness settings to {CONFIG_PATH}.")
+    return enabled
+
+
+def get_screen_awareness_blocklist() -> frozenset[str]:
+    with _state_lock:
+        configured = _read_config().get("screen_awareness_blocklist")
+    if not isinstance(configured, list):
+        configured = DEFAULT_SCREEN_AWARENESS_BLOCKLIST
+    return frozenset(
+        name.strip().casefold()
+        for name in configured
+        if isinstance(name, str) and name.strip()
+    )
 
 
 def get_mode() -> str:
@@ -197,4 +243,142 @@ def parse_voice_command(text: str) -> str | None:
         return "unload"
     if _VOICE_LOAD_RE.match(cleaned):
         return "load"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Manual voice switching: XTTS <-> Edge TTS (local command, never sent to LLM)
+# ---------------------------------------------------------------------------
+_VOICE_ENTITY_TAG_RE = re.compile(r"【[^】]*】")
+_VOICE_PHONETIC_REPLACEMENTS = (
+    (re.compile(r"\bedge\s+tee\s+tee\s+ess\b"), "edge tts"),
+    (re.compile(r"\bex\s+tee\s+tee\s+ess\b"), "xtts"),
+    (re.compile(r"\bx\s+tee\s+tee\s+ess\b"), "xtts"),
+    (re.compile(r"\bedge\s+t\s+t\s+s\b"), "edge tts"),
+    (re.compile(r"\btee\s+tee\s+ess\b"), "tts"),
+    (re.compile(r"\bex\s+tts\b"), "xtts"),
+    (re.compile(r"\bx\s+tts\b"), "xtts"),
+    (re.compile(r"\bxts\b"), "xtts"),
+    (re.compile(r"\betch\s+tts\b"), "edge tts"),
+    (re.compile(r"\bh\s+tts\b"), "edge tts"),
+)
+
+_VOICE_EDGE_COMMANDS = frozenset(
+    {
+        "go to edge tts",
+        "switch to edge",
+        "switch to edge tts",
+        "switch to edge voice",
+        "use edge tts",
+        "use edge voice",
+        "use edge",
+        "go to edge voice",
+        "go to edge",
+        "go edge",
+        "edge tts",
+        "edge voice",
+        "edge tee tee ess",
+        "etch tts",
+        "h tts",
+        "free the gpu",
+        "free gpu",
+        "unload gpu",
+        "unload the gpu",
+        "unload voice",
+        "unload the voice",
+        "unload xtts",
+        "go lightweight",
+        "go light",
+        "lightweight mode",
+        "go to sleep",
+    }
+)
+_VOICE_XTTS_COMMANDS = frozenset(
+    {
+        "come back to xtts",
+        "come back to x tts",
+        "come back to your real voice",
+        "come back to real voice",
+        "switch to xtts",
+        "switch to x tts",
+        "switch to your real voice",
+        "use xtts",
+        "use x tts",
+        "use your real voice",
+        "use real voice",
+        "load xtts",
+        "load x tts",
+        "load your voice",
+        "load voice",
+        "load your real voice",
+        "go back to xtts",
+        "go to xtts",
+        "back to xtts",
+        "xtts",
+        "xts",
+        "x tts",
+        "ex tts",
+        "real voice",
+        "your real voice",
+        "wake up",
+    }
+)
+_VOICE_FUZZY_THRESHOLD = 0.80
+
+
+def _normalize_voice_switch_text(text: str) -> str:
+    cleaned = _VOICE_ENTITY_TAG_RE.sub(" ", text or "")
+    cleaned = cleaned.replace("\u2019", "'").replace("\u2018", "'").strip()
+    cleaned = _WAKE_PREFIX_RE.sub("", cleaned).strip()
+    previous = None
+    while previous != cleaned:
+        previous = cleaned
+        cleaned = _FILLER_RE.sub("", cleaned).strip()
+    cleaned = re.sub(r"[^\w\s]+", " ", cleaned.lower())
+    cleaned = " ".join(cleaned.split())
+    cleaned = re.sub(r"\s+please$", "", cleaned).strip()
+    for pattern, replacement in _VOICE_PHONETIC_REPLACEMENTS:
+        cleaned = pattern.sub(replacement, cleaned)
+    return " ".join(cleaned.split())
+
+
+def _voice_fuzzy_score(query: str, alias: str) -> float:
+    if query == alias:
+        return 1.0
+    q_compact = query.replace(" ", "")
+    a_compact = alias.replace(" ", "")
+    if q_compact == a_compact:
+        return 1.0
+    return max(
+        difflib.SequenceMatcher(None, query, alias).ratio(),
+        difflib.SequenceMatcher(None, q_compact, a_compact).ratio(),
+    )
+
+
+def parse_voice_switch_command(text: str) -> str | None:
+    """Return 'edge' or 'xtts' for an explicit manual voice switch, else None."""
+    cleaned = _normalize_voice_switch_text(text)
+    if not cleaned:
+        return None
+    if cleaned in _VOICE_EDGE_COMMANDS:
+        return "edge"
+    if cleaned in _VOICE_XTTS_COMMANDS:
+        return "xtts"
+
+    best_mode: str | None = None
+    best_score = 0.0
+    tie = False
+    for mode, aliases in (
+        ("edge", _VOICE_EDGE_COMMANDS),
+        ("xtts", _VOICE_XTTS_COMMANDS),
+    ):
+        score = max((_voice_fuzzy_score(cleaned, alias) for alias in aliases), default=0.0)
+        if score > best_score:
+            best_score = score
+            best_mode = mode
+            tie = False
+        elif score == best_score:
+            tie = True
+    if best_score >= _VOICE_FUZZY_THRESHOLD and not tie:
+        return best_mode
     return None
