@@ -215,6 +215,10 @@ WPF popup renderer. The demo cycles through moods, then shows the Ellie icon.
 | `requirements.txt` | Pinned Python dependencies |
 | `.env.example` | Template for your Gemini API key |
 
+### GUI distribution
+
+The EllieGUI self-contained win-x64 build is published to `C:\EllieDist`, and the Start Menu `Ellie.lnk` shortcut targets `C:\EllieDist\Ellie.exe --start-ellie` with the repository root as its working directory. Keep the repo root as the shortcut's working directory so the GUI can locate `ellie.py`. `EllieGUI/bin/` and `EllieGUI/obj/` are disposable build outputs and may be deleted at any time.
+
 ---
 
 ## Custom voice: Piper rejected — XTTS H1 live, Qwen3-TTS 0.6B Base next
