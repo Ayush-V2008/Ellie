@@ -17,11 +17,18 @@
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <Grid Margin="0,0,0,6">
-        <TextBlock Text="ELLIE" FontFamily="Segoe UI" FontSize="10" FontWeight="Bold"
-                   Foreground="#8FA2AE" VerticalAlignment="Center"/>
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-          <Button x:Name="PinButton" Width="48" Height="22" Padding="0" Margin="0,0,4,0"
+      <Grid Margin="0,0,0,8" MinWidth="150">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*" MinWidth="12"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Grid.Column="0" Text="ELLIE" FontFamily="Segoe UI" FontSize="10" FontWeight="Bold"
+                   Foreground="#8FA2AE" VerticalAlignment="Center"
+                   HorizontalAlignment="Left"/>
+        <StackPanel Grid.Column="2" Orientation="Horizontal"
+                    HorizontalAlignment="Right" VerticalAlignment="Center">
+          <Button x:Name="PinButton" Width="54" Height="22" Padding="0" Margin="0,0,4,0"
                   Content="PIN" FontFamily="Segoe UI" FontSize="9" FontWeight="Bold"
                   Foreground="#AAB8C1" Background="Transparent" BorderThickness="0"
                   Focusable="False" Click="PinButton_Click"/>

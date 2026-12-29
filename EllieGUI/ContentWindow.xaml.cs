@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace EllieGUI;
 
@@ -13,10 +14,12 @@ public partial class ContentWindow : Window
     private const long WsExNoActivate = 0x08000000;
     private const double OrbWindowSize = 92;
     private const double OrbGap = 10;
+    private const double AutoCloseIdleSeconds = 25.0;
     private static readonly Brush PinnedForeground = new SolidColorBrush(Color.FromRgb(61, 220, 151));
     private static readonly Brush UnpinnedForeground = new SolidColorBrush(Color.FromRgb(170, 184, 193));
     private static readonly Brush PinnedBackground = new SolidColorBrush(Color.FromArgb(40, 61, 220, 151));
 
+    private readonly DispatcherTimer _autoCloseTimer;
     private double _orbLeft;
     private double _orbTop;
     private Rect _workArea;
@@ -31,6 +34,11 @@ public partial class ContentWindow : Window
     public ContentWindow()
     {
         InitializeComponent();
+        _autoCloseTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(AutoCloseIdleSeconds)
+        };
+        _autoCloseTimer.Tick += AutoCloseTimer_Tick;
         SourceInitialized += (_, _) => SetNoActivateStyle();
     }
 
@@ -38,6 +46,8 @@ public partial class ContentWindow : Window
 
     public event Action<bool>? PinChanged;
     public event Action? ManualClosed;
+    public event Action? Shown;
+    public event Action? AutoClosed;
 
     public void UpdateAnchor(double orbLeft, double orbTop, Rect workArea)
     {
@@ -58,6 +68,8 @@ public partial class ContentWindow : Window
         ContentText.Visibility = Visibility.Visible;
         ContentScroll.ScrollToTop();
         ShowWithoutActivation();
+        RestartAutoCloseTimer();
+        Shown?.Invoke();
     }
 
     public void ShowImage(string path)
@@ -83,6 +95,8 @@ public partial class ContentWindow : Window
             ContentImage.Visibility = Visibility.Visible;
             ContentScroll.ScrollToTop();
             ShowWithoutActivation();
+            RestartAutoCloseTimer();
+            Shown?.Invoke();
         }
         catch (Exception ex) when (
             ex is IOException or ArgumentException or NotSupportedException or FormatException)
@@ -93,6 +107,7 @@ public partial class ContentWindow : Window
 
     public void HideContent()
     {
+        _autoCloseTimer.Stop();
         Hide();
     }
 
@@ -106,6 +121,7 @@ public partial class ContentWindow : Window
 
     public void ClearContent()
     {
+        _autoCloseTimer.Stop();
         var wasPinned = _isPinned;
         _isPinned = false;
         UpdatePinVisual();
@@ -125,7 +141,30 @@ public partial class ContentWindow : Window
             return;
         _isPinned = pinned;
         UpdatePinVisual();
+        if (_isPinned)
+            _autoCloseTimer.Stop();
+        else if (IsVisible)
+            RestartAutoCloseTimer();
         PinChanged?.Invoke(pinned);
+    }
+
+    private void RestartAutoCloseTimer()
+    {
+        _autoCloseTimer.Stop();
+        if (_isPinned)
+            return;
+        _autoCloseTimer.Interval = TimeSpan.FromSeconds(AutoCloseIdleSeconds);
+        _autoCloseTimer.Start();
+    }
+
+    private void AutoCloseTimer_Tick(object? sender, EventArgs e)
+    {
+        _autoCloseTimer.Stop();
+        // Pinned content never auto-closes.
+        if (_isPinned || !IsVisible)
+            return;
+        ClearContent();
+        AutoClosed?.Invoke();
     }
 
     private void UpdatePinVisual()

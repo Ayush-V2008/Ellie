@@ -781,6 +781,7 @@ class EllieAssistant:
         art = MOOD_ART[mood]
         self._art_visible = True
         mood_art.set_current_art(mood, art, visible=True)
+        log.info("ART_SHOW mood=%s source=reply", mood)
         self.hud.show_content_text(art)
 
     def _local_draw_art(self, text: str) -> tuple[str, bool]:
@@ -790,6 +791,7 @@ class EllieAssistant:
         art = MOOD_ART[mood]
         self._art_visible = True
         mood_art.set_current_art(mood, art, visible=True)
+        log.info("ART_SHOW mood=%s source=draw", mood)
         self.hud.show_content_text(art)
         return "There, drew you a fresh one. Don't stare too long.", True
 
@@ -815,9 +817,11 @@ class EllieAssistant:
         if not getattr(self, "_art_visible", False):
             return None
         if getattr(self, "_art_pinned", False):
+            log.info("ART_PRAISE ignored because art is pinned: %r", text)
             return None
         if not is_praise_for_art(text):
             return None
+        log.info("ART_PRAISE_DISMISS text=%r", text)
         self._art_visible = False
         mood_art.set_current_visible(False)
         self.hud.dismiss_content()
@@ -827,10 +831,16 @@ class EllieAssistant:
         """Keep Python's art state in sync with the WPF content window."""
         if event == "content_pin":
             self._art_pinned = bool(value)
+            log.info("ART_STATE pin=%s", self._art_pinned)
+        elif event == "content_shown":
+            self._art_visible = True
+            mood_art.set_current_visible(True)
+            log.info("ART_STATE visible=True")
         elif event == "content_closed":
             self._art_pinned = False
             self._art_visible = False
             mood_art.set_current_visible(False)
+            log.info("ART_STATE visible=False")
 
     def _startup(self) -> bool:
         self._sync_voice_hud()
@@ -1367,7 +1377,7 @@ class EllieAssistant:
         print(f"You: {text}")
         if typed_text is None:
             log.info("Transcript review started (generation=%s).", gen)
-            self.hud.set_status("Reviewing", "Review transcript — auto-sends in 2 seconds")
+            self.hud.set_status("Reviewing", "Review transcript — auto-sends in 5 seconds")
             self.hud.review_transcript(text, gen, _TRANSCRIPT_REVIEW_SECONDS)
             return
 

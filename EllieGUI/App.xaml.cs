@@ -49,6 +49,10 @@ public partial class App : WpfApplication
                 WritePopupEvent(new { @event = "content_pin", pinned });
             popup.ContentManualClosed += () =>
                 WritePopupEvent(new { @event = "content_closed" });
+            popup.ContentShown += () =>
+                WritePopupEvent(new { @event = "content_shown" });
+            popup.ContentAutoClosed += () =>
+                WritePopupEvent(new { @event = "content_closed" });
             popup.Show();
             popup.Hide();
             _ = Task.Run(() => ReadPopupCommands(popup));

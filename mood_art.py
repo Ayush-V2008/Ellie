@@ -91,24 +91,30 @@ def current_art_context_line() -> str:
     )
 
 
-_PRAISE_RE = re.compile(r"\b(?:nice|cute|good)\b", re.IGNORECASE)
+_PRAISE_WORD_PATTERN = (
+    r"(?:nice|cute|good|wow|beautiful|achha|achcha|accha|acha|achhaa|"
+    r"badhiya|badhiyaa|badhia|badiya|badiyaa|sundar|sundara|soondar)"
+)
+_PRAISE_RE = re.compile(rf"\b{_PRAISE_WORD_PATTERN}\b", re.IGNORECASE)
 _PRAISE_NEGATIVE_RE = re.compile(
-    r"\b(?:not\s+(?:nice|cute|good)|no\s+good|bad\s+(?:art|drawing|picture)|"
+    r"\b(?:not\s+(?:nice|cute|good|beautiful)|no\s+good|bad\s+(?:art|drawing|picture)|"
     r"good\s+(?:morning|night|evening|afternoon|bye|luck)|sounds?\s+good|"
     r"good\s+(?:idea|point|question|to\s+go)|i'?m\s+good|i\s+am\s+good|"
     r"all\s+good|we'?re\s+good)\b",
     re.IGNORECASE,
 )
 _DIRECT_PRAISE_RE = re.compile(
-    r"\b(?:so|very|really|super|too|looks?|that'?s|it'?s)\s+(?:nice|cute|good)\b|"
+    rf"\b(?:so|very|really|super|too|looks?|that'?s|it'?s|is|are|was|were)\s+"
+    rf"{_PRAISE_WORD_PATTERN}\b|"
     r"\b(?:good\s+job|nice\s+work|nice\s+art|good\s+art|nice\s+drawing|good\s+drawing|"
-    r"cute\s+art|cute\s+drawing)\b",
+    r"cute\s+art|cute\s+drawing|beautiful\s+(?:art|drawing|work)|well\s+done|"
+    r"badhiya\s+(?:art|drawing|work)|sundar\s+(?:art|drawing))\b",
     re.IGNORECASE,
 )
 
 
 def is_praise_for_art(text: str) -> bool:
-    """Local praise detector: nice/cute/good about the portrait, not greetings."""
+    """Local praise detector for art (includes Hinglish praise words)."""
     cleaned = " ".join((text or "").split())
     if not cleaned or _PRAISE_NEGATIVE_RE.search(cleaned):
         return False

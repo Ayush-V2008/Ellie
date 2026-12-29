@@ -138,6 +138,8 @@ class _WpfPopup:
                     self._on_event(("transcript_review_cancelled", generation))
             elif event == "content_pin":
                 self._on_event(("content_pin", bool(payload.get("pinned"))))
+            elif event == "content_shown":
+                self._on_event(("content_shown", ""))
             elif event == "content_closed":
                 self._on_event(("content_closed", ""))
         self._on_event(("renderer_exit", self._process.poll()))
@@ -419,7 +421,7 @@ class HUD:
                             self._on_transcript_review_cancel(value)
                         except Exception:
                             log.exception("Could not cancel Ellie transcript review.")
-                elif event in ("content_pin", "content_closed"):
+                elif event in ("content_pin", "content_shown", "content_closed"):
                     if self._on_content_state is None:
                         continue
                     try:

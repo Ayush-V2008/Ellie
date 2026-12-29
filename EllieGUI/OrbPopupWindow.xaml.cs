@@ -88,6 +88,8 @@ public partial class OrbPopupWindow : Window
     public event Action<long>? TranscriptReviewCancelled;
     public event Action<bool>? ContentPinChanged;
     public event Action? ContentManualClosed;
+    public event Action? ContentShown;
+    public event Action? ContentAutoClosed;
 
     public OrbPopupWindow()
     {
@@ -95,6 +97,8 @@ public partial class OrbPopupWindow : Window
         _contentWindow = new ContentWindow();
         _contentWindow.PinChanged += pinned => ContentPinChanged?.Invoke(pinned);
         _contentWindow.ManualClosed += () => ContentManualClosed?.Invoke();
+        _contentWindow.Shown += () => ContentShown?.Invoke();
+        _contentWindow.AutoClosed += () => ContentAutoClosed?.Invoke();
         LocationChanged += (_, _) => UpdateContentWindowAnchor();
         _settingsPath = PopupPlacementSettings.FindSettingsPath();
         _panelSide = PopupPlacementSettings.ReadPanelSide(_settingsPath);

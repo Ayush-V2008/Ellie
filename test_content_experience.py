@@ -17,7 +17,22 @@ class MoodContextAndPraiseTests(unittest.TestCase):
         self.assertIn("never say you have no hands", line.lower())
 
     def test_praise_detector_matches_nice_cute_good(self):
-        for text in ("nice", "so cute", "good", "that's cute", "good job"):
+        for text in (
+            "nice",
+            "so cute",
+            "good",
+            "that's cute",
+            "good job",
+            "wow",
+            "beautiful",
+            "achha",
+            "badhiya",
+            "sundar",
+            "Ah, Cute Artily!",
+            "accha",
+            "badiya",
+            "sundara",
+        ):
             with self.subTest(text=text):
                 self.assertTrue(mood_art.is_praise_for_art(text))
 
@@ -97,6 +112,28 @@ class MoodContextAndPraiseTests(unittest.TestCase):
         self.assertFalse(instance._art_pinned)
         self.assertFalse(instance._art_visible)
         self.assertIn("Current content window: hidden", mood_art.current_art_context_line())
+        instance.handle_content_state_event("content_shown", "")
+        self.assertTrue(instance._art_visible)
+        self.assertIn("Current content window: visible", mood_art.current_art_context_line())
+
+    def test_expanded_praise_dismisses_unpinned_art(self):
+        for phrase in ("wow", "beautiful", "achha", "badhiya", "sundar"):
+            with self.subTest(phrase=phrase):
+                instance = object.__new__(assistant.EllieAssistant)
+                instance.hud = Mock()
+                instance._art_visible = True
+                instance._art_pinned = False
+                mood_art.set_current_art("playful", mood_art.MOOD_ART["playful"], visible=True)
+                reply = instance._maybe_handle_art_praise(phrase)
+                self.assertEqual(reply, assistant._ART_PRAISE_REPLY)
+                instance.hud.dismiss_content.assert_called_once()
+                self.assertFalse(instance._art_visible)
+        self.addCleanup(
+            mood_art.set_current_art,
+            "playful",
+            mood_art.MOOD_ART["playful"],
+            visible=False,
+        )
 
 
 class LocalContentCommandTests(unittest.TestCase):
