@@ -47,3 +47,11 @@ training/piper/base/download_*.log
 # Runtime art collection (pinned/praised portraits)
 ellie_art_collection.json
 ellie_art_collection.json.tmp
+
+# Runtime debug output and training checkpoints
+debug_clips/
+debug_verify/
+debug/
+logs/
+*.ckpt
+training/**/checkpoints/
