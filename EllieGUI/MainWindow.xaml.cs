@@ -1118,6 +1118,7 @@ public partial class MainWindow : Window
         PopupPlacementSettings.SavePanelSide(
             IOPath.Combine(_repositoryRoot, "config.json"),
             side);
+        ReloadPopupPosition();
     }
 
     private static void ReloadPopupPosition()

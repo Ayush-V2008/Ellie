@@ -10,4 +10,9 @@
     <Product>Ellie</Product>
     <ApplicationIcon>..\assets\ellie.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <Content Include="..\assets\ellie_face.png" Link="assets\ellie_face.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\assets\ellie_points.json" Link="assets\ellie_points.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\assets\ascii_cache\**\*.json" Link="assets\ascii_cache\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

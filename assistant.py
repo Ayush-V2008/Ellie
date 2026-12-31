@@ -28,6 +28,7 @@ from typing import Callable
 import numpy as np
 
 import art_generator
+import ascii_art
 import chat_history
 import config
 import control_state
@@ -35,7 +36,7 @@ import model_control
 import pc_actions
 import popup_debug
 from audio import AudioListener
-from gemini_client import GeminiChat, GeminiError
+from gemini_client import GeminiChat, GeminiError, GeminiNotConfiguredError
 from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
@@ -125,10 +126,20 @@ _CLOSE_CONTENT_RE = re.compile(
     r"(?:close|hide|dismiss|clear|get\s+rid\s+of)\s+"
     r"(?:(?:your|the|that|this)\s+)?"
     r"(?:content\s+window|window\s+content|your\s+window|"
-    r"content|art|artwork|drawing|portrait|picture|sketch|doodle)|"
+    r"content|art|artwork|drawing|portrait|picture|sketch|doodle|face)|"
     r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
     r"(?:close|hide|dismiss)\s+(?:your|the|that|this)\s+"
-    r"(?:content\s+)?(?:window|art|artwork|drawing|portrait|picture|sketch|doodle)",
+    r"(?:content\s+)?(?:window|art|artwork|drawing|portrait|picture|sketch|doodle|face)",
+    re.IGNORECASE,
+)
+_FACE_SHOW_RE = re.compile(
+    r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:(?:show|display|draw|sketch|doodle)\s+"
+    r"(?:(?:me|us)\s+)?"
+    r"(?:your\s+(?:(?:particle|digi(?:tal)?)\s+)?(?:face|portrait|selfie)"
+    r"|yourself|(?:particle|digi(?:tal)?)\s+face)"
+    r"|(?:show|display)\s+face)\b.*",
     re.IGNORECASE,
 )
 _DRAW_RE = re.compile(
@@ -139,6 +150,21 @@ _DRAW_RE = re.compile(
     r"(?:show|show\s+me|show\s+us|let\s+me\s+see|display)\s+"
     r"(?:(?:me|us)\s+)?(?:your|some|a|the)\s+"
     r"(?:art|artwork|drawing|portrait|doodle|picture|sketch)",
+    re.IGNORECASE,
+)
+_ASCII_ART_RE = re.compile(
+    r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:draw|make|show|create|generate|render)\s+"
+    r"(?:(?:me|us)\s+)?(?:an?\s+)?ascii\s+art\b"
+    r"(?:\s+(?:of|about|for)\s+(?P<subject>.+?))?[.!?]*",
+    re.IGNORECASE,
+)
+_ASCII_TIMEOUT_SECONDS = 25.0
+_ASCII_HOLD_REPLY = "Give me a second, sketching that in ASCII..."
+_ASCII_SELF_CUE_RE = re.compile(
+    r"\bascii\b|surprise\s+me|something\s+(?:fun|cool|cute)|cheer\s+me\s+up|"
+    r"show\s+me\s+something",
     re.IGNORECASE,
 )
 
@@ -291,6 +317,7 @@ class EllieAssistant:
         self.listener: AudioListener | None = None
         self._art_visible = False
         self._art_pinned = False
+        self._art_face_visible = False
         self._art_draw_lock = threading.Lock()
         self._art_draw_seq = 0
 
@@ -817,6 +844,8 @@ class EllieAssistant:
         # Pinned content is never replaced, even if a newer portrait is requested.
         if getattr(self, "_art_pinned", False):
             return
+        if self._maybe_self_ascii_art(user_text, reply):
+            return
         self._invalidate_art_draw()
         mood = classify_mood(user_text, reply)
         art = mood_art.pick_mood_art(mood)
@@ -826,9 +855,27 @@ class EllieAssistant:
             mood, art, visible=True, generated=False, saveable=True
         )
         log.info("ART_SHOW mood=%s source=reply", mood)
+        self._art_face_visible = False
         self.hud.show_content_text(
             art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
         )
+
+    def _local_show_face(self) -> tuple[str, bool]:
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up.", True
+        self._invalidate_art_draw()
+        self._art_visible = True
+        self._art_face_visible = True
+        mood_art.set_current_art(
+            "playful",
+            "[Particle face portrait]",
+            visible=True,
+            generated=False,
+            saveable=False,
+        )
+        log.info("ART_SHOW mood=playful source=particle_face")
+        self.hud.show_content_face()
+        return "There's my face, made of particles. Hope you like it.", True
 
     def _local_draw_art(self, text: str) -> tuple[str, bool]:
         if getattr(self, "_art_pinned", False):
@@ -842,10 +889,215 @@ class EllieAssistant:
             mood, art, visible=True, generated=False, saveable=True
         )
         log.info("ART_SHOW mood=%s source=draw", mood)
+        self._art_face_visible = False
         self.hud.show_content_text(
             art, frames=frames, interval_ms=mood_art.ANIMATION_INTERVAL_MS
         )
         return "There, drew you a fresh one. Don't stare too long.", True
+
+    # ---------------------------------------------------------- ASCII art (Gemini)
+    @staticmethod
+    def _extract_ascii_subject(text: str) -> str | None:
+        flat = " ".join((text or "").split())
+        match = _ASCII_ART_RE.fullmatch(flat)
+        if not match:
+            return None
+        subject = (match.group("subject") or "").strip().strip("\"'").strip()
+        return subject or "Ellie's current mood"
+
+    def _ascii_cache_dir(self):
+        return getattr(self, "_ascii_cache_dir_override", None)
+
+    def _show_ascii_art(self, art: ascii_art.AsciiArt, mood: str, source: str) -> None:
+        self._art_visible = True
+        self._art_face_visible = False
+        mood_art.set_current_art(
+            mood,
+            f"{art.title}\n{art.frames[0]}",
+            visible=True,
+            generated=source != "cache",
+            saveable=True,
+        )
+        log.info(
+            "ASCII_ART_SHOW source=%s subject=%r title=%r frames=%d fps=%s",
+            source,
+            art.subject,
+            art.title,
+            len(art.frames),
+            art.fps,
+        )
+        self.hud.show_content_ascii_frames(art.title, list(art.frames), art.fps)
+
+    def _start_ascii_art(self, text: str, subject: str) -> str:
+        """Handle a user ASCII-art request; cache first, then Gemini in background."""
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up."
+        self._invalidate_art_draw()
+        mood = classify_mood(text, "")
+        cache_dir = self._ascii_cache_dir()
+        cached = ascii_art.load_cached(subject, cache_dir=cache_dir)
+        if cached is not None:
+            self._show_ascii_art(cached, mood, "cache")
+            return f"Here's the ASCII art of {subject}. I had that one saved."
+
+        chat = getattr(self, "chat", None)
+        if chat is None or not bool(getattr(chat, "is_configured", False)):
+            log.warning(
+                "ASCII_ART missing Gemini API key; cannot generate subject=%r", subject
+            )
+            return (
+                "I can't draw ASCII art right now because my Gemini API key isn't "
+                "set up. Add GEMINI_API_KEY to the .env file and try again."
+            )
+
+        with self._art_lock():
+            seq = int(getattr(self, "_art_draw_seq", 0)) + 1
+            self._art_draw_seq = seq
+        self._art_visible = True
+        mood_art.set_current_art(
+            mood,
+            mood_art.DRAWING_PLACEHOLDER,
+            visible=True,
+            generated=False,
+            saveable=False,
+        )
+        log.info("ASCII_ART_START mood=%s subject=%r", mood, subject)
+        self._art_face_visible = False
+        self.hud.show_content_text(mood_art.DRAWING_PLACEHOLDER)
+        worker = threading.Thread(
+            target=self._ascii_worker,
+            args=(seq, subject, mood),
+            name="ellie-ascii",
+            daemon=True,
+        )
+        worker.start()
+        return _ASCII_HOLD_REPLY
+
+    def _generate_ascii_sync(self, subject: str) -> tuple[ascii_art.AsciiArt, str]:
+        """Check cache, then ask Gemini; validate, retry once with feedback, save cache."""
+        cache_dir = self._ascii_cache_dir()
+        cached = ascii_art.load_cached(subject, cache_dir=cache_dir)
+        if cached is not None:
+            return cached, "cache"
+
+        chat = getattr(self, "chat", None)
+        if chat is None or not bool(getattr(chat, "is_configured", False)):
+            raise GeminiNotConfiguredError("Gemini API key is missing.")
+
+        deadline = time.monotonic() + _ASCII_TIMEOUT_SECONDS
+        prompt = ascii_art.build_prompt(subject)
+        last_error = "invalid ASCII art"
+        for attempt in range(1, 3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ascii_art.AsciiArtError("ASCII art request timed out")
+            try:
+                raw = self._run_with_timeout(
+                    lambda p=prompt: chat.generate_art(
+                        p,
+                        system_instruction=ascii_art.ASCII_SYSTEM_INSTRUCTION,
+                        max_output_tokens=1400,
+                        temperature=0.8,
+                    ),
+                    remaining,
+                )
+            except GeminiNotConfiguredError:
+                raise
+            except GeminiError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise ascii_art.AsciiArtError(str(exc)) from exc
+            valid, art, reason = ascii_art.parse_ascii_art(raw, subject=subject)
+            if valid and art is not None:
+                ascii_art.save_cache(art, cache_dir=cache_dir)
+                return art, "gemini_generated"
+            last_error = reason
+            log.warning(
+                "ASCII_ART invalid attempt=%d subject=%r reason=%s raw=%r",
+                attempt,
+                subject,
+                reason,
+                str(raw)[:200],
+            )
+            if attempt < 2:
+                prompt = ascii_art.build_prompt(subject, error=reason)
+        raise ascii_art.AsciiArtError(last_error)
+
+    def _ascii_worker(self, seq: int, subject: str, mood: str) -> None:
+        try:
+            art, source = self._generate_ascii_sync(subject)
+        except GeminiNotConfiguredError as exc:
+            log.warning("ASCII_ART missing Gemini API key: %s", exc)
+            self._ascii_fail(
+                seq,
+                "I can't draw ASCII art right now because my Gemini API key isn't set up.",
+            )
+            return
+        except GeminiError as exc:
+            log.warning("ASCII_ART Gemini request failed: %s", exc)
+            self._ascii_fail(seq, "I couldn't reach Gemini to draw that ASCII art.")
+            return
+        except Exception as exc:  # noqa: BLE001
+            log.warning("ASCII_ART generation failed: %s", exc)
+            self._ascii_fail(
+                seq,
+                "I couldn't get a clean ASCII drawing of that. I'll skip it for now.",
+            )
+            return
+
+        if self._is_shutting_down() or not self._is_current_art_draw(seq):
+            log.info("ASCII_ART discarded stale result (seq=%s source=%s)", seq, source)
+            return
+        if getattr(self, "_art_pinned", False) or not getattr(self, "_art_visible", False):
+            log.info(
+                "ASCII_ART discarded hidden/pinned result (pinned=%s visible=%s)",
+                getattr(self, "_art_pinned", False),
+                getattr(self, "_art_visible", False),
+            )
+            return
+        self._show_ascii_art(art, mood, source)
+
+    def _ascii_fail(self, seq: int, message: str) -> None:
+        if self._is_shutting_down() or not self._is_current_art_draw(seq):
+            return
+        if getattr(self, "_art_pinned", False) or not getattr(self, "_art_visible", False):
+            return
+        self._art_visible = False
+        self._art_face_visible = False
+        mood_art.set_current_visible(False)
+        try:
+            self.hud.clear_content()
+        except Exception:  # noqa: BLE001
+            log.debug("Could not clear placeholder content", exc_info=True)
+        log.warning("ASCII_ART_FAILED %s", message)
+        self._speak_async_notice(message)
+
+    def _speak_async_notice(self, message: str) -> None:
+        """Best-effort spoken failure notice from a background worker."""
+        try:
+            hud = getattr(self, "hud", None)
+            if hud is not None:
+                hud.set_reply(message)
+            speak = getattr(self, "_speak_reply", None)
+            current_gen = getattr(self, "_current_gen", None)
+            if callable(speak) and callable(current_gen) and getattr(self, "tts", None) is not None:
+                speak(message, current_gen())
+        except Exception:  # noqa: BLE001
+            log.exception("Could not speak ASCII art failure notice")
+
+    def _maybe_self_ascii_art(self, user_text: str, reply: str) -> bool:
+        """Occasionally initiate ASCII art from mood/conversation, unless pinned."""
+        if getattr(self, "_art_pinned", False):
+            return False
+        combined = f"{user_text or ''} {reply or ''}"
+        if not _ASCII_SELF_CUE_RE.search(combined):
+            return False
+        mood = classify_mood(user_text, reply)
+        if mood not in ("playful", "proud", "excited", "happy") and "ascii" not in combined.lower():
+            return False
+        subject = f"a {mood} little star"
+        self._start_ascii_art("", subject)
+        return True
 
     def _start_self_draw(self, text: str) -> str:
         """Show a placeholder at once and generate Ellie's own portrait in background."""
@@ -867,6 +1119,7 @@ class EllieAssistant:
             saveable=False,
         )
         log.info("ART_DRAW_START mood=%s topic=%r big=%s", mood, topic, big)
+        self._art_face_visible = False
         self.hud.show_content_text(mood_art.DRAWING_PLACEHOLDER)
         worker = threading.Thread(
             target=self._self_art_worker,
@@ -897,6 +1150,7 @@ class EllieAssistant:
             return
         if art:
             self._art_visible = True
+            self._art_face_visible = False
             mood_art.set_current_art(
                 mood, art, visible=True, generated=True, saveable=True
             )
@@ -910,6 +1164,7 @@ class EllieAssistant:
         if big:
             fallback = art_generator.BIG_ART_SAMPLES[0]
             self._art_visible = True
+            self._art_face_visible = False
             mood_art.set_current_art(
                 mood, fallback, visible=True, generated=False, saveable=True
             )
@@ -919,6 +1174,7 @@ class EllieAssistant:
         fallback = mood_art.pick_mood_art(mood)
         frames = mood_art.display_frames_for_mood(mood, fallback)
         self._art_visible = True
+        self._art_face_visible = False
         mood_art.set_current_art(
             mood, fallback, visible=True, generated=False, saveable=True
         )
@@ -1031,18 +1287,31 @@ class EllieAssistant:
 
     def _local_close_content(self) -> tuple[str, bool]:
         self._invalidate_art_draw()
+        was_face = bool(getattr(self, "_art_face_visible", False))
+        was_pinned = bool(getattr(self, "_art_pinned", False))
         self._art_visible = False
         self._art_pinned = False
+        self._art_face_visible = False
         mood_art.set_current_visible(False)
-        self.hud.clear_content()
+        if was_face and not was_pinned:
+            log.info("ART_HIDE mood=playful source=particle_face")
+            self.hud.hide_content_face()
+        else:
+            self.hud.clear_content()
         return "Closed my content window.", True
 
     def _maybe_handle_local_content_intent(self, text: str) -> str | None:
-        """Handle draw / close-content locally without calling a chat model."""
+        """Handle draw / face / close-content locally without calling a chat model."""
         flat = " ".join((text or "").lower().split())
         if _CLOSE_CONTENT_RE.fullmatch(flat):
             reply, _ = self._local_close_content()
             return reply
+        if _FACE_SHOW_RE.fullmatch(flat):
+            reply, _ = self._local_show_face()
+            return reply
+        ascii_subject = self._extract_ascii_subject(text)
+        if ascii_subject is not None:
+            return self._start_ascii_art(text, ascii_subject)
         if _DRAW_RE.fullmatch(flat):
             return self._start_self_draw(text)
         return None
@@ -1079,6 +1348,7 @@ class EllieAssistant:
         self._save_current_art_to_collection("praise")
         self._invalidate_art_draw()
         self._art_visible = False
+        self._art_face_visible = False
         mood_art.set_current_visible(False)
         self.hud.dismiss_content()
         return _ART_PRAISE_REPLY
@@ -1099,6 +1369,7 @@ class EllieAssistant:
             self._invalidate_art_draw()
             self._art_pinned = False
             self._art_visible = False
+            self._art_face_visible = False
             mood_art.set_current_visible(False)
             log.info("ART_STATE visible=False")
 

@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import art_generator
+import ascii_art
 import assistant
 import mood_art
 
@@ -246,6 +247,216 @@ class LocalContentCommandTests(ArtTestCase):
         self.assertTrue(ok)
         instance.hud.clear_content.assert_called_once()
         self.assertFalse(instance._art_visible)
+
+    def test_particle_face_trigger_shows_and_hides_with_dissolve_command(self):
+        instance = self.make_assistant()
+        reply = instance._maybe_handle_local_content_intent("show your face")
+        self.assertIsNotNone(reply)
+        instance.hud.show_content_face.assert_called_once()
+        self.assertTrue(instance._art_visible)
+        self.assertTrue(instance._art_face_visible)
+        reply = instance._maybe_handle_local_content_intent("hide your face")
+        self.assertIsNotNone(reply)
+        instance.hud.hide_content_face.assert_called_once()
+        instance.hud.clear_content.assert_not_called()
+        self.assertFalse(instance._art_visible)
+        self.assertFalse(instance._art_face_visible)
+
+    def test_pinned_particle_face_is_not_replaced_or_hidden(self):
+        instance = self.make_assistant()
+        instance._art_pinned = True
+        message, ok = instance._local_show_face()
+        self.assertTrue(ok)
+        self.assertIn("pinned", message.lower())
+        instance.hud.show_content_face.assert_not_called()
+        instance._art_face_visible = True
+        message, ok = instance._local_close_content()
+        self.assertTrue(ok)
+        instance.hud.clear_content.assert_called_once()
+        instance.hud.hide_content_face.assert_not_called()
+
+
+class AsciiArtPipelineTests(ArtTestCase):
+    def setUp(self):
+        super().setUp()
+        self._old_cache_dir = ascii_art.ASCII_CACHE_DIR
+        ascii_art.ASCII_CACHE_DIR = Path(self._tmp.name) / "ascii_cache"
+
+    def tearDown(self):
+        ascii_art.ASCII_CACHE_DIR = self._old_cache_dir
+        super().tearDown()
+
+    def make_assistant(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = False
+        instance._art_pinned = False
+        instance._art_face_visible = False
+        instance._art_draw_lock = __import__("threading").Lock()
+        instance._art_draw_seq = 0
+        instance.chat = Mock()
+        instance.chat.is_configured = True
+        return instance
+
+    def payload(self, **overrides):
+        data = {
+            "title": "cat",
+            "frames": [" /\\_/\\\n( o.o )\n > ^ <"],
+            "fps": 2,
+        }
+        data.update(overrides)
+        return __import__("json").dumps(data)
+
+    def test_detects_draw_make_show_ascii_art_subject(self):
+        for text, subject in (
+            ("draw ascii art of a cat", "a cat"),
+            ("make ascii art of a rocket", "a rocket"),
+            ("show ascii art of a tree", "a tree"),
+            ("show me ascii art of a dog", "a dog"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    assistant.EllieAssistant._extract_ascii_subject(text), subject
+                )
+        self.assertIsNone(assistant.EllieAssistant._extract_ascii_subject("draw a cat"))
+        self.assertEqual(
+            ascii_art.ASCII_SYSTEM_INSTRUCTION,
+            "Reply ONLY with JSON, no markdown, no code. Format:\n"
+            '{"title":"...","frames":["line1\\nline2\\n..."],"fps":2}\n'
+            "Rules: max 48 chars wide, max 28 lines per frame, max 8 frames,\n"
+            "only printable ASCII characters, no tabs, subject must be recognizable,\n"
+            "1 frame if static, multiple frames only if animation adds meaning.",
+        )
+
+    def test_validation_enforces_limits_ascii_and_rejects_code(self):
+        valid, art, _ = ascii_art.parse_ascii_art(self.payload(), subject="cat")
+        self.assertTrue(valid)
+        self.assertEqual(art.title, "cat")
+        self.assertEqual(art.fps, 2.0)
+        invalid_cases = [
+            "not json",
+            "```json\n" + self.payload() + "\n```",
+            self.payload(frames=["x" * 49]),
+            self.payload(frames=["\n".join(["x"] * 29)]),
+            self.payload(frames=["x"] * 9),
+            self.payload(frames=["caf\u00e9"]),
+            self.payload(frames=["a\tb"]),
+            self.payload(frames=["import os"]),
+            self.payload(frames=["def hack(): pass"]),
+            self.payload(frames=["powershell -c whoami"]),
+            self.payload(frames=["open('x.py','w')"]),
+            self.payload(fps=0),
+            self.payload(frames=[]),
+        ]
+        for raw in invalid_cases:
+            with self.subTest(raw=raw[:60]):
+                ok, art, reason = ascii_art.parse_ascii_art(raw)
+                self.assertFalse(ok, reason)
+                self.assertIsNone(art)
+
+    def test_start_ascii_shows_placeholder_and_spawns_worker(self):
+        instance = self.make_assistant()
+        with patch.object(assistant.threading, "Thread") as thread_cls:
+            reply = instance._maybe_handle_local_content_intent(
+                "draw ascii art of a cat"
+            )
+        self.assertEqual(reply, assistant._ASCII_HOLD_REPLY)
+        self.assertTrue(instance._art_visible)
+        instance.hud.show_content_text.assert_called_once_with(
+            mood_art.DRAWING_PLACEHOLDER
+        )
+        thread_cls.return_value.start.assert_called_once()
+
+    def test_cache_hit_skips_gemini_and_second_request_uses_cache(self):
+        instance = self.make_assistant()
+        with patch.object(assistant.threading, "Thread") as thread_cls:
+            first = instance._maybe_handle_local_content_intent(
+                "draw ascii art of a cat"
+            )
+            self.assertEqual(first, assistant._ASCII_HOLD_REPLY)
+            seq, subject, mood = thread_cls.call_args.kwargs["args"]
+        instance.chat.generate_art.return_value = self.payload()
+        instance._ascii_worker(seq, subject, mood)
+        instance.chat.generate_art.assert_called_once()
+        self.assertEqual(
+            instance.chat.generate_art.call_args.kwargs["system_instruction"],
+            ascii_art.ASCII_SYSTEM_INSTRUCTION,
+        )
+        cache_file = ascii_art.cache_path("a cat")
+        self.assertTrue(cache_file.is_file())
+        instance.hud.show_content_ascii_frames.assert_called_once_with(
+            "cat", [" /\\_/\\\n( o.o )\n > ^ <"], 2.0
+        )
+
+        # Second request must hit cache without touching Gemini.
+        second = self.make_assistant()
+        with patch.object(assistant.threading, "Thread") as thread_cls:
+            reply = second._maybe_handle_local_content_intent(
+                "show ascii art of a cat"
+            )
+        self.assertIn("saved", reply.lower())
+        thread_cls.assert_not_called()
+        second.chat.generate_art.assert_not_called()
+        second.hud.show_content_ascii_frames.assert_called_once_with(
+            "cat", [" /\\_/\\\n( o.o )\n > ^ <"], 2.0
+        )
+
+    def test_retry_once_with_error_feedback_then_succeeds(self):
+        instance = self.make_assistant()
+        instance.chat.generate_art.side_effect = ["not json", self.payload()]
+        art, source = instance._generate_ascii_sync("a cat")
+        self.assertEqual(source, "gemini_generated")
+        self.assertEqual(instance.chat.generate_art.call_count, 2)
+        second_prompt = instance.chat.generate_art.call_args_list[1].args[0]
+        self.assertIn("rejected", second_prompt.lower())
+        self.assertIn("invalid JSON", second_prompt)
+
+    def test_two_invalid_attempts_fail_gracefully_with_spoken_notice(self):
+        instance = self.make_assistant()
+        instance._art_visible = True
+        instance._art_draw_seq = 1
+        instance.chat.generate_art.return_value = self.payload(frames=["import os"])
+        with self.assertRaises(ascii_art.AsciiArtError):
+            instance._generate_ascii_sync("a cat")
+        self.assertEqual(instance.chat.generate_art.call_count, 2)
+        self.assertFalse(ascii_art.cache_path("a cat").exists())
+
+        instance.chat.generate_art.side_effect = None
+        instance.chat.generate_art.return_value = self.payload(frames=["import os"])
+        with patch.object(instance, "_speak_async_notice") as notice:
+            instance._ascii_worker(1, "a cat", "playful")
+        notice.assert_called_once()
+        self.assertIn("clean ASCII", notice.call_args.args[0])
+
+    def test_missing_key_logs_and_tells_user_without_thread(self):
+        instance = self.make_assistant()
+        instance.chat.is_configured = False
+        with patch.object(assistant.threading, "Thread") as thread_cls, self.assertLogs(
+            assistant.log, level="WARNING"
+        ) as logs:
+            reply = instance._maybe_handle_local_content_intent(
+                "draw ascii art of a cat"
+            )
+        self.assertIn("GEMINI_API_KEY", reply)
+        thread_cls.assert_not_called()
+        self.assertTrue(any("missing Gemini API key" in line for line in logs.output))
+
+    def test_pinned_content_is_never_replaced_by_ascii(self):
+        instance = self.make_assistant()
+        instance._art_pinned = True
+        reply = instance._maybe_handle_local_content_intent("draw ascii art of a cat")
+        self.assertIn("pinned", reply.lower())
+        instance.hud.show_content_text.assert_not_called()
+        instance.hud.show_content_ascii_frames.assert_not_called()
+
+    def test_mood_cue_can_initiate_ascii_art(self):
+        instance = self.make_assistant()
+        with patch.object(
+            assistant.EllieAssistant, "_start_ascii_art", return_value="hold"
+        ) as start:
+            instance._show_mood_art("surprise me with some ascii", "Here you go!")
+        start.assert_called_once()
+        self.assertIn("star", start.call_args.args[1])
 
 
 class ChatContextInjectionTests(ArtTestCase):

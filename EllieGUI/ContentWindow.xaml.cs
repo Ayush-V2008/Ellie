@@ -12,29 +12,48 @@ public partial class ContentWindow : Window
 {
     private const int GwlExStyle = -20;
     private const long WsExNoActivate = 0x08000000;
-    private const double OrbWindowSize = 92;
-    private const double OrbGap = 10;
     private const double AutoCloseIdleSeconds = 25.0;
     private const int DefaultAnimationIntervalMs = 650;
+    private const int ParticleDissolveMs = 600;
     private const double MoodFontSize = 22.0;
     private const double BigFontSize = 14.0;
-    private const double MoodContentMaxWidth = 320.0;
-    private const double MoodContentMaxHeight = 210.0;
-    private const double WorkAreaMargin = 16.0;
-    private const double ChromeWidth = 36.0;
-    private const double ChromeHeight = 58.0;
+    private const double MaxContentWidth = 314.0;
+    private const double MaxContentHeight = 341.0;
+    private const double MinContentHeight = 260.0;
+    private const double MaxWindowHeight = 420.0;
+    private const double MinTextFontSize = 6.0;
+    private const double AsciiMinFontSize = 6.0;
+    private const double AsciiBaseFontSize = 14.0;
+    private const double AsciiMaxFontSize = 20.0;
+    private const double MinFps = 0.5;
+    private const double MaxFps = 12.0;
     private static readonly Brush PinnedForeground = new SolidColorBrush(Color.FromRgb(61, 220, 151));
     private static readonly Brush UnpinnedForeground = new SolidColorBrush(Color.FromRgb(170, 184, 193));
     private static readonly Brush PinnedBackground = new SolidColorBrush(Color.FromArgb(40, 61, 220, 151));
 
+    private enum ContentMode
+    {
+        None,
+        Text,
+        Image,
+        Face
+    }
+
     private readonly DispatcherTimer _autoCloseTimer;
     private readonly DispatcherTimer _animationTimer;
+    private readonly DispatcherTimer _particleDismissTimer;
     private IReadOnlyList<string> _animationFrames = Array.Empty<string>();
     private int _animationFrameIndex;
     private double _orbLeft;
     private double _orbTop;
     private Rect _workArea;
+    private Rect _chatPanelBounds = Rect.Empty;
+    private PopupPanelSide _panelSide = PopupPanelSide.Right;
+    private ContentMode _contentMode = ContentMode.None;
+    private Action? _afterParticleHidden;
     private bool _isPinned;
+    private bool _positioning;
+    private bool _maxHeightClamped;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
@@ -55,6 +74,17 @@ public partial class ContentWindow : Window
             Interval = TimeSpan.FromMilliseconds(DefaultAnimationIntervalMs)
         };
         _animationTimer.Tick += AnimationTimer_Tick;
+        _particleDismissTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(ParticleDissolveMs)
+        };
+        _particleDismissTimer.Tick += ParticleDismissTimer_Tick;
+        SizeChanged += (_, _) => PositionWindow();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible)
+                StopAnimation();
+        };
         SourceInitialized += (_, _) => SetNoActivateStyle();
     }
 
@@ -66,11 +96,56 @@ public partial class ContentWindow : Window
     public event Action? AutoClosed;
 
     public void UpdateAnchor(double orbLeft, double orbTop, Rect workArea)
+        => UpdateAnchor(orbLeft, orbTop, workArea, PopupPanelSide.Right, Rect.Empty);
+
+    internal void UpdateAnchor(
+        double orbLeft,
+        double orbTop,
+        Rect workArea,
+        PopupPanelSide panelSide)
+        => UpdateAnchor(orbLeft, orbTop, workArea, panelSide, Rect.Empty);
+
+    internal void UpdateAnchor(
+        double orbLeft,
+        double orbTop,
+        Rect workArea,
+        PopupPanelSide panelSide,
+        Rect chatPanelBounds)
     {
         _orbLeft = orbLeft;
         _orbTop = orbTop;
         _workArea = workArea;
+        _panelSide = panelSide;
+        _chatPanelBounds = chatPanelBounds;
         PositionWindow();
+    }
+
+    internal void SetChatPanelBounds(Rect chatPanelBounds)
+    {
+        if (_chatPanelBounds == chatPanelBounds)
+            return;
+        _chatPanelBounds = chatPanelBounds;
+        PositionWindow();
+    }
+
+    public void ShowAsciiFrames(string title, IReadOnlyList<string> frames, double fps)
+    {
+        if (_isPinned)
+            return;
+        if (frames is null || frames.Count == 0)
+            return;
+        ResetParticleForContentSwitch();
+        ContentImage.Source = null;
+        ContentImage.Visibility = Visibility.Collapsed;
+        ContentText.Visibility = Visibility.Visible;
+        ApplyAsciiLayout(frames);
+        ContentText.Text = frames[0];
+        _contentMode = ContentMode.Text;
+        ShowWithoutActivation();
+        var clampedFps = Math.Clamp(fps, MinFps, MaxFps);
+        StartAnimation(frames, (int)Math.Round(1000.0 / clampedFps));
+        RestartAutoCloseTimer();
+        Shown?.Invoke();
     }
 
     public void ShowText(
@@ -82,12 +157,13 @@ public partial class ContentWindow : Window
         // Pinned content is never replaced by newer art.
         if (_isPinned)
             return;
-        ApplyContentLayout(big);
+        ResetParticleForContentSwitch();
         ContentImage.Source = null;
         ContentImage.Visibility = Visibility.Collapsed;
         ContentText.Text = text;
         ContentText.Visibility = Visibility.Visible;
-        ContentScroll.ScrollToTop();
+        ApplyTextLayout(big);
+        _contentMode = ContentMode.Text;
         ShowWithoutActivation();
         StartAnimation(frames, intervalMs);
         RestartAutoCloseTimer();
@@ -103,8 +179,6 @@ public partial class ContentWindow : Window
             var fullPath = Path.GetFullPath(path);
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException("Content image was not found.", fullPath);
-            ApplyContentLayout(false);
-
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
@@ -112,12 +186,14 @@ public partial class ContentWindow : Window
             image.EndInit();
             image.Freeze();
 
+            ResetParticleForContentSwitch();
             StopAnimation();
             ContentText.Text = "";
             ContentText.Visibility = Visibility.Collapsed;
             ContentImage.Source = image;
             ContentImage.Visibility = Visibility.Visible;
-            ContentScroll.ScrollToTop();
+            ApplyImageLayout(image);
+            _contentMode = ContentMode.Image;
             ShowWithoutActivation();
             RestartAutoCloseTimer();
             Shown?.Invoke();
@@ -129,8 +205,49 @@ public partial class ContentWindow : Window
         }
     }
 
+    public void ShowFace()
+    {
+        if (_isPinned)
+            return;
+        if (!ParticleFace.HasPoints)
+        {
+            // Fallback is intentionally silent on-screen; the control logged why.
+            return;
+        }
+
+        StopAnimation();
+        _particleDismissTimer.Stop();
+        _afterParticleHidden = null;
+        ContentImage.Source = null;
+        ContentImage.Visibility = Visibility.Collapsed;
+        ContentText.Text = "";
+        ContentText.Visibility = Visibility.Collapsed;
+        ParticleFace.SetPinned(false);
+        ParticleFace.CollapseImmediately();
+        ApplyFaceLayout();
+        ParticleFace.Visibility = Visibility.Visible;
+        _contentMode = ContentMode.Face;
+        ShowWithoutActivation();
+        ParticleFace.ShowFace();
+        RestartAutoCloseTimer();
+        Shown?.Invoke();
+    }
+
+    public void HideFace()
+    {
+        if (_isPinned || _contentMode != ContentMode.Face)
+            return;
+        StopAnimation();
+        BeginParticleHide(null);
+    }
+
     public void HideContent()
     {
+        if (_contentMode == ContentMode.Face)
+        {
+            HideFace();
+            return;
+        }
         StopAnimation();
         _autoCloseTimer.Stop();
         Hide();
@@ -141,6 +258,11 @@ public partial class ContentWindow : Window
     {
         if (_isPinned)
             return;
+        if (_contentMode == ContentMode.Face)
+        {
+            BeginParticleHide(null);
+            return;
+        }
         ClearContent();
     }
 
@@ -148,14 +270,20 @@ public partial class ContentWindow : Window
     {
         StopAnimation();
         _autoCloseTimer.Stop();
+        _particleDismissTimer.Stop();
+        _afterParticleHidden = null;
         var wasPinned = _isPinned;
         _isPinned = false;
         UpdatePinVisual();
+        ParticleFace.SetPinned(false);
+        ParticleFace.CollapseImmediately();
+        _contentMode = ContentMode.None;
         ContentText.Text = "";
         ContentText.Visibility = Visibility.Collapsed;
         ContentImage.Source = null;
         ContentImage.Visibility = Visibility.Collapsed;
-        ContentScroll.ScrollToTop();
+        ContentImage.Width = double.NaN;
+        ContentImage.Height = double.NaN;
         Hide();
         if (wasPinned)
             PinChanged?.Invoke(false);
@@ -166,36 +294,147 @@ public partial class ContentWindow : Window
         if (_isPinned == pinned)
             return;
         _isPinned = pinned;
-        // Pin changes freeze the animation; new content restarts it later.
+        // Pin changes freeze text/image animation; new content restarts it later.
         StopAnimation();
+        ParticleFace.SetPinned(pinned);
         UpdatePinVisual();
         if (_isPinned)
+        {
             _autoCloseTimer.Stop();
+            _particleDismissTimer.Stop();
+            _afterParticleHidden = null;
+        }
         else if (IsVisible)
+        {
             RestartAutoCloseTimer();
+        }
         PinChanged?.Invoke(pinned);
     }
 
-    private void ApplyContentLayout(bool big)
+    private void ResetParticleForContentSwitch()
     {
-        var work = _workArea.Width > 0 && _workArea.Height > 0
-            ? _workArea
-            : SystemParameters.WorkArea;
-        var maxWindowWidth = Math.Max(120.0, work.Width - WorkAreaMargin * 2);
-        var maxWindowHeight = Math.Max(120.0, work.Height - WorkAreaMargin * 2);
-        MaxWidth = maxWindowWidth;
-        MaxHeight = maxWindowHeight;
+        _particleDismissTimer.Stop();
+        _afterParticleHidden = null;
+        ParticleFace.SetPinned(false);
+        ParticleFace.CollapseImmediately();
+    }
+
+    private void BeginParticleHide(Action? afterHidden)
+    {
+        if (_isPinned)
+            return;
+        _afterParticleHidden = afterHidden;
+        ParticleFace.HideFace();
+        _particleDismissTimer.Stop();
+        _particleDismissTimer.Start();
+    }
+
+    private void ParticleDismissTimer_Tick(object? sender, EventArgs e)
+    {
+        _particleDismissTimer.Stop();
+        if (_isPinned)
+        {
+            _afterParticleHidden = null;
+            return;
+        }
+        ParticleFace.CollapseImmediately();
+        if (_contentMode == ContentMode.Face)
+            _contentMode = ContentMode.None;
+        _autoCloseTimer.Stop();
+        Hide();
+        var callback = _afterParticleHidden;
+        _afterParticleHidden = null;
+        callback?.Invoke();
+    }
+
+    private void ApplyTextLayout(bool big)
+    {
         ContentText.FontSize = big ? BigFontSize : MoodFontSize;
-        if (big)
+        ContentText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = ContentText.DesiredSize;
+        for (var attempt = 0; attempt < 4; attempt++)
         {
-            ContentScroll.MaxWidth = Math.Max(160.0, maxWindowWidth - ChromeWidth);
-            ContentScroll.MaxHeight = Math.Max(120.0, maxWindowHeight - ChromeHeight);
+            if (size.Width <= MaxContentWidth + 0.5 && size.Height <= MaxContentHeight + 0.5)
+                break;
+            var scale = Math.Min(
+                MaxContentWidth / Math.Max(1, size.Width),
+                MaxContentHeight / Math.Max(1, size.Height));
+            scale = Math.Min(scale, 0.995);
+            ContentText.FontSize = Math.Max(MinTextFontSize, ContentText.FontSize * scale);
+            ContentText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            size = ContentText.DesiredSize;
         }
-        else
+    }
+
+    private void ApplyAsciiLayout(IReadOnlyList<string> frames)
+    {
+        ContentText.FontFamily = new FontFamily("Consolas");
+        ContentText.TextWrapping = TextWrapping.NoWrap;
+
+        (double Width, double Height) MeasureAll(double fontSize)
         {
-            ContentScroll.MaxWidth = MoodContentMaxWidth;
-            ContentScroll.MaxHeight = MoodContentMaxHeight;
+            ContentText.FontSize = fontSize;
+            double maxWidth = 0;
+            double maxHeight = 0;
+            foreach (var frame in frames)
+            {
+                ContentText.Text = frame;
+                ContentText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                maxWidth = Math.Max(maxWidth, ContentText.DesiredSize.Width);
+                maxHeight = Math.Max(maxHeight, ContentText.DesiredSize.Height);
+            }
+            return (maxWidth, maxHeight);
         }
+
+        var (baseWidth, baseHeight) = MeasureAll(AsciiBaseFontSize);
+        if (baseWidth <= 0 || baseHeight <= 0)
+            return;
+        var fitScale = Math.Min(
+            MaxContentWidth / Math.Max(1, baseWidth),
+            MaxContentHeight / Math.Max(1, baseHeight));
+        var fontSize = Math.Clamp(
+            AsciiBaseFontSize * fitScale,
+            AsciiMinFontSize,
+            AsciiMaxFontSize);
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var (width, height) = MeasureAll(fontSize);
+            if (width <= MaxContentWidth + 0.5 && height <= MaxContentHeight + 0.5)
+                break;
+            var scale = Math.Min(
+                MaxContentWidth / Math.Max(1, width),
+                MaxContentHeight / Math.Max(1, height));
+            scale = Math.Min(scale, 0.995);
+            var next = Math.Max(AsciiMinFontSize, fontSize * scale);
+            if (Math.Abs(next - fontSize) < 0.01)
+                break;
+            fontSize = next;
+        }
+        ContentText.FontSize = fontSize;
+    }
+
+    private void ApplyImageLayout(BitmapImage image)
+    {
+        if (image.PixelWidth <= 0 || image.PixelHeight <= 0)
+            return;
+        var scale = Math.Min(
+            1.0,
+            Math.Min(
+                MaxContentWidth / image.PixelWidth,
+                MaxContentHeight / image.PixelHeight));
+        ContentImage.Width = image.PixelWidth * scale;
+        ContentImage.Height = image.PixelHeight * scale;
+    }
+
+    private void ApplyFaceLayout()
+    {
+        var aspect = ParticleFace.AspectRatio;
+        if (!double.IsFinite(aspect) || aspect <= 0)
+            aspect = 0.8;
+        var width = Math.Min(MaxContentWidth, MaxContentHeight * aspect);
+        var height = width / aspect;
+        ParticleFace.Width = width;
+        ParticleFace.Height = height;
     }
 
     private void RestartAutoCloseTimer()
@@ -213,6 +452,11 @@ public partial class ContentWindow : Window
         // Pinned content never auto-closes.
         if (_isPinned || !IsVisible)
             return;
+        if (_contentMode == ContentMode.Face)
+        {
+            BeginParticleHide(() => AutoClosed?.Invoke());
+            return;
+        }
         ClearContent();
         AutoClosed?.Invoke();
     }
@@ -266,25 +510,51 @@ public partial class ContentWindow : Window
 
     private void PositionWindow()
     {
-        if (_workArea.Width <= 0 || _workArea.Height <= 0)
+        if (_positioning || _workArea.Width <= 0 || _workArea.Height <= 0)
             return;
+        _positioning = true;
+        try
+        {
+            // Stacking may clamp the window height; restore the natural height
+            // before measuring content so chat open/close never sticks.
+            if (_maxHeightClamped)
+            {
+                MaxHeight = MaxWindowHeight;
+                MinHeight = MinContentHeight;
+                _maxHeightClamped = false;
+            }
+            UpdateLayout();
+            var width = ActualWidth > 1 ? ActualWidth : Math.Max(MinWidth, DesiredSize.Width);
+            var height = ActualHeight > 1 ? ActualHeight : Math.Max(MinHeight, DesiredSize.Height);
+            width = Math.Clamp(width, MinWidth, MaxWidth);
+            height = Math.Clamp(height, MinHeight, MaxHeight);
 
-        UpdateLayout();
-        var width = ActualWidth > 1 ? ActualWidth : Math.Max(1, DesiredSize.Width);
-        var height = ActualHeight > 1 ? ActualHeight : Math.Max(1, DesiredSize.Height);
-        width = Math.Min(width, Math.Max(1, _workArea.Width));
-        height = Math.Min(height, Math.Max(1, _workArea.Height));
+            var placement = ContentLayout.Place(
+                _workArea,
+                _orbLeft,
+                _orbTop,
+                _panelSide,
+                _chatPanelBounds,
+                width,
+                height);
 
-        Left = Clamp(
-            _orbLeft + (OrbWindowSize - width) / 2,
-            _workArea.Left,
-            _workArea.Right - width);
+            if (placement.HeightClamped && placement.Bounds.Height + 0.5 < height)
+            {
+                var targetHeight = Math.Max(1, placement.Bounds.Height);
+                if (targetHeight < MinContentHeight)
+                    MinHeight = targetHeight;
+                MaxHeight = targetHeight;
+                _maxHeightClamped = true;
+                UpdateLayout();
+            }
 
-        var above = _orbTop - OrbGap - height;
-        var top = above >= _workArea.Top
-            ? above
-            : _orbTop + OrbWindowSize + OrbGap;
-        Top = Clamp(top, _workArea.Top, _workArea.Bottom - height);
+            Left = placement.Bounds.Left;
+            Top = placement.Bounds.Top;
+        }
+        finally
+        {
+            _positioning = false;
+        }
     }
 
     private void SetNoActivateStyle()

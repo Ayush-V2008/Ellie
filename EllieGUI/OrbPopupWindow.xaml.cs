@@ -50,6 +50,7 @@ public partial class OrbPopupWindow : Window
     private Rect _workArea;
     private double _orbLeft;
     private double _orbTop;
+    private Rect _chatPanelBounds = Rect.Empty;
     private double _anchorX;
     private double _anchorY;
     private Point _panelPlacementOffset;
@@ -242,8 +243,8 @@ public partial class OrbPopupWindow : Window
                     SetInputText(transcript);
                     _replaceTranscriptOnNextKey = transcript.Length > 0;
                 }
-                if (_inputMode == PopupInputMode.Inline && !_inputActive)
-                    SetInputText(transcript);
+                if (_panelExpanded)
+                    SetWindowBounds(expanded: true);
                 break;
             case "transcript_review":
                 StartTranscriptReview(
@@ -272,16 +273,33 @@ public partial class OrbPopupWindow : Window
                 ClearCountdown();
                 break;
             // JSONL stdin IPC: {"type":"content_text","text":"..."},
-            // {"type":"content_image","path":"..."}, {"type":"content_hide"},
-            // {"type":"content_clear"}.
+            // {"type":"content_image","path":"..."}, {"type":"content_face"},
+            // {"type":"content_face_hide"}, {"type":"content_hide"},
+            // {"type":"content_clear"}, {"type":"content_dismiss"}.
             case "content_text":
+                UpdateContentWindowAnchor();
                 _contentWindow.ShowText(
                     ReadString(root, "text"),
                     ReadStringArray(root, "frames"),
                     (int)ReadInt64(root, "interval_ms"),
                     ReadBool(root, "big"));
                 break;
+            case "content_ascii_frames":
+                UpdateContentWindowAnchor();
+                _contentWindow.ShowAsciiFrames(
+                    ReadString(root, "title"),
+                    ReadStringArray(root, "frames"),
+                    ReadDouble(root, "fps", 2.0));
+                break;
+            case "content_face":
+                UpdateContentWindowAnchor();
+                _contentWindow.ShowFace();
+                break;
+            case "content_face_hide":
+                _contentWindow.HideFace();
+                break;
             case "content_image":
+                UpdateContentWindowAnchor();
                 _contentWindow.ShowImage(ReadString(root, "path"));
                 break;
             case "content_hide":
@@ -710,6 +728,8 @@ public partial class OrbPopupWindow : Window
             TextPanel.Visibility = Visibility.Collapsed;
             if (PanelPopup.IsOpen)
                 PanelPopup.IsOpen = false;
+            _chatPanelBounds = Rect.Empty;
+            UpdateContentWindowAnchor();
             return;
         }
 
@@ -734,6 +754,8 @@ public partial class OrbPopupWindow : Window
             {
                 TextPanel.Visibility = Visibility.Collapsed;
                 PanelPopup.IsOpen = false;
+                _chatPanelBounds = Rect.Empty;
+                UpdateContentWindowAnchor();
                 return;
             }
             panelHeight = MeasurePanelHeight(panelWidth, Math.Min(PanelMaxHeight, _workArea.Height));
@@ -762,6 +784,8 @@ public partial class OrbPopupWindow : Window
             {
                 TextPanel.Visibility = Visibility.Collapsed;
                 PanelPopup.IsOpen = false;
+                _chatPanelBounds = Rect.Empty;
+                UpdateContentWindowAnchor();
                 return;
             }
             panelHeight = MeasurePanelHeight(panelWidth, panelMaxHeight);
@@ -782,7 +806,60 @@ public partial class OrbPopupWindow : Window
             0,
             panelHeight - (InputHint.Visibility == Visibility.Visible ? 88 : 66));
         if (!PanelPopup.IsOpen)
+        {
             PanelPopup.IsOpen = true;
+        }
+        else
+        {
+            // WPF's Popup does not re-run the custom placement callback when
+            // the orb moves or a side/size change keeps the popup open. Nudge
+            // the offset so the open chat follows the orb immediately.
+            PanelPopup.HorizontalOffset = 0.1;
+            PanelPopup.HorizontalOffset = 0;
+        }
+        _chatPanelBounds = ComputeChatPanelBounds(side, panelWidth, panelHeight);
+        UpdateContentWindowAnchor();
+    }
+
+    private Rect ComputeChatPanelBounds(
+        PopupPanelSide side,
+        double panelWidth,
+        double panelHeight)
+    {
+        double left;
+        double top;
+        switch (side)
+        {
+            case PopupPanelSide.Left:
+                left = _orbLeft - PanelGap - panelWidth;
+                top = Clamp(
+                    _orbTop + (OrbWindowSize - panelHeight) / 2,
+                    _workArea.Top,
+                    _workArea.Bottom - panelHeight);
+                break;
+            case PopupPanelSide.Top:
+                left = Clamp(
+                    _orbLeft + (OrbWindowSize - panelWidth) / 2,
+                    _workArea.Left,
+                    _workArea.Right - panelWidth);
+                top = _orbTop - PanelGap - panelHeight;
+                break;
+            case PopupPanelSide.Bottom:
+                left = Clamp(
+                    _orbLeft + (OrbWindowSize - panelWidth) / 2,
+                    _workArea.Left,
+                    _workArea.Right - panelWidth);
+                top = _orbTop + OrbWindowSize + PanelGap;
+                break;
+            default:
+                left = _orbLeft + OrbWindowSize + PanelGap;
+                top = Clamp(
+                    _orbTop + (OrbWindowSize - panelHeight) / 2,
+                    _workArea.Top,
+                    _workArea.Bottom - panelHeight);
+                break;
+        }
+        return new Rect(left, top, panelWidth, panelHeight);
     }
 
     private CustomPopupPlacement[] PanelPopup_CustomPopupPlacementCallback(
@@ -861,7 +938,16 @@ public partial class OrbPopupWindow : Window
     }
 
     private void UpdateContentWindowAnchor()
-        => _contentWindow.UpdateAnchor(Left, Top, _workArea);
+    {
+        var side = PopupPlacementSettings.ReadPanelSide(_settingsPath);
+        if (_panelExpanded && side != _panelSide)
+        {
+            _panelSide = side;
+            SetWindowBounds(expanded: true);
+            return;
+        }
+        _contentWindow.UpdateAnchor(Left, Top, _workArea, side, _chatPanelBounds);
+    }
 
     private void ApplyAnchor(JsonElement root)
     {
@@ -1421,6 +1507,10 @@ public partial class OrbPopupWindow : Window
             ShowInlineInput();
             SetWindowBounds(expanded: true);
         }
+        else if (_panelExpanded)
+        {
+            SetWindowBounds(expanded: true);
+        }
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (follow)
@@ -1490,6 +1580,14 @@ public partial class OrbPopupWindow : Window
         root.TryGetProperty(key, out var value) && value.TryGetInt64(out var result)
             ? result
             : 0;
+
+    private static double ReadDouble(JsonElement root, string key, double fallback) =>
+        root.TryGetProperty(key, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetDouble(out var result)
+        && double.IsFinite(result)
+            ? result
+            : fallback;
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement root, string key)
     {

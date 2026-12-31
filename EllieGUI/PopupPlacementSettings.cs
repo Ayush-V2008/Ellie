@@ -6,14 +6,6 @@ using System.Windows;
 
 namespace EllieGUI;
 
-internal enum PopupPanelSide
-{
-    Top,
-    Bottom,
-    Left,
-    Right
-}
-
 internal static class PopupPlacementSettings
 {
     public const double OrbWindowSize = 92;

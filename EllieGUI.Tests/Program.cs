@@ -1,3 +1,5 @@
+﻿using System.IO;
+using System.Windows;
 using EllieGUI;
 
 var tests = new (string Name, Action Run)[]
@@ -7,7 +9,13 @@ var tests = new (string Name, Action Run)[]
     ("reads only complete appended lines", ReadsAppendedLines),
     ("writes UI toggle state and reflects voice changes", ReadsExternalControlChanges),
     ("shows the orb indicator only while enabled", ShowsIndicatorOnlyWhenEnabled),
-    ("persists panel position and size", PersistsWindowBounds)
+    ("persists panel position and size", PersistsWindowBounds),
+    ("stacks content above chat on all four sides", StacksContentAboveChatAllSides),
+    ("shrinks above-chat content before dropping below minimum", ShrinksAboveChatContent),
+    ("keeps content off the orb when chat is bottom-anchored", BottomChatAvoidsOrb),
+    ("returns content to the configured orb side when chat closes", ClosedChatUsesOrbSide),
+    ("keeps content inside a small work area", SmallWorkAreaStaysInside),
+    ("fallback never overlaps chat or orb when the top edge is tight", TightTopEdgeNeverOverlaps)
 };
 
 foreach (var (name, run) in tests)
@@ -143,8 +151,189 @@ static void PersistsWindowBounds()
     }
 }
 
+static Rect WorkArea() => new(0, 0, 1536, 824);
+
+static void StacksContentAboveChatAllSides()
+{
+    const double orbLeft = 733;
+    const double orbTop = 678;
+    var orb = new Rect(orbLeft, orbTop, ContentLayout.OrbWindowSize, ContentLayout.OrbWindowSize);
+    var chats = new Dictionary<PopupPanelSide, Rect>
+    {
+        [PopupPanelSide.Right] = new(837, 650, 340, 140),
+        [PopupPanelSide.Left] = new(383, 650, 340, 140),
+        [PopupPanelSide.Top] = new(609, 526, 340, 140),
+        [PopupPanelSide.Bottom] = new(609, 782, 340, 42)
+    };
+
+    foreach (var (side, chat) in chats)
+    {
+        var placement = ContentLayout.Place(
+            WorkArea(), orbLeft, orbTop, side, chat, 340, 420);
+        var bounds = placement.Bounds;
+        Assert(placement.OrbAvoided, $"{side}: content overlaps orb at {bounds}");
+        Assert(!bounds.IntersectsWith(chat), $"{side}: content overlaps chat at {bounds}");
+        Assert(placement.ChatGapPreserved, $"{side}: 10px chat gap was not preserved");
+        Assert(Math.Abs(bounds.Bottom - (chat.Top - ContentLayout.ChatStackGap)) < 0.01,
+            $"{side}: content bottom {bounds.Bottom} is not 10px above chat top {chat.Top}");
+        AssertInside(bounds, WorkArea(), $"{side} chat open");
+        if (side == PopupPanelSide.Top)
+            Assert(Math.Abs(bounds.Height - 420) < 0.01, "Top: tall content should not shrink");
+    }
+}
+
+static void ShrinksAboveChatContent()
+{
+    var chat = new Rect(609, 320, 340, 140);
+    var placement = ContentLayout.Place(
+        WorkArea(), 200, 700, PopupPanelSide.Right, chat, 340, 420);
+    // Space above chat = 320 - 10 - 4 = 306: taller than 260, so height is
+    // clamped to the available space rather than overlapping chat.
+    Assert(Math.Abs(placement.Bounds.Height - 306) < 0.01,
+        $"expected 306px shrink, got {placement.Bounds.Height}");
+    Assert(placement.HeightClamped, "height clamp flag missing");
+    Assert(placement.ChatGapPreserved, "gap should remain 10px after shrinking");
+    Assert(Math.Abs(placement.Bounds.Top - 4) < 0.01, "top should sit at work-area edge");
+    Assert(Math.Abs(placement.Bounds.Bottom - 310) < 0.01, "bottom should stay 10px above chat");
+
+    // Space above chat = 256 - 10 - 4 = 242, below the normal 260px minimum.
+    // The panel must keep the gap and never overlap chat, so it may only drop
+    // below 260px in this infeasible case.
+    chat = new Rect(609, 256, 340, 140);
+    placement = ContentLayout.Place(
+        WorkArea(), 200, 700, PopupPanelSide.Right, chat, 340, 420);
+    Assert(placement.ChatGapPreserved, "tight-space fallback lost the chat gap");
+    Assert(!placement.Bounds.IntersectsWith(chat), "tight-space fallback overlapped chat");
+    Assert(placement.Bounds.Bottom <= chat.Top - ContentLayout.ChatStackGap + 0.01,
+        "content must remain above chat");
+    Assert(placement.Bounds.Height <= 242.01 && placement.Bounds.Height >= 1,
+        $"expected height <= 242, got {placement.Bounds.Height}");
+    AssertInside(placement.Bounds, WorkArea(), "tight above-chat");
+}
+
+static void BottomChatAvoidsOrb()
+{
+    var chat = new Rect(609, 782, 340, 38);
+    var placement = ContentLayout.Place(
+        WorkArea(), 733, 678, PopupPanelSide.Bottom, chat, 340, 420);
+    Assert(placement.OrbAvoided, "bottom chat placement overlaps orb");
+    Assert(placement.ChatGapPreserved, "bottom chat placement lost 10px gap");
+    Assert(Math.Abs(placement.Bounds.Bottom - (chat.Top - ContentLayout.ChatStackGap)) < 0.01,
+        "bottom chat placement bottom edge moved");
+    AssertInside(placement.Bounds, WorkArea(), "bottom chat");
+}
+
+static void ClosedChatUsesOrbSide()
+{
+    // Tall content needs 420px plus a 10px gap. Use an orb height where the
+    // configured side fits for each orientation so every side is exercised.
+    var orbYBySide = new Dictionary<PopupPanelSide, double>
+    {
+        [PopupPanelSide.Right] = 678,
+        [PopupPanelSide.Left] = 678,
+        [PopupPanelSide.Top] = 678,
+        [PopupPanelSide.Bottom] = 100
+    };
+    foreach (var (side, orbTop) in orbYBySide)
+    {
+        const double orbLeft = 733;
+        var orb = new Rect(orbLeft, orbTop, ContentLayout.OrbWindowSize, ContentLayout.OrbWindowSize);
+        Func<Rect, bool> matches = side switch
+        {
+            PopupPanelSide.Right => b => Math.Abs(b.Left - (orb.Right + ContentLayout.OrbGap)) < 0.01,
+            PopupPanelSide.Left => b => Math.Abs(b.Right - (orb.Left - ContentLayout.OrbGap)) < 0.01,
+            PopupPanelSide.Top => b => Math.Abs(b.Bottom - (orb.Top - ContentLayout.OrbGap)) < 0.01,
+            _ => b => Math.Abs(b.Top - (orb.Bottom + ContentLayout.OrbGap)) < 0.01
+        };
+        var placement = ContentLayout.Place(
+            WorkArea(), orbLeft, orbTop, side, Rect.Empty, 340, 420);
+        Assert(!placement.ChatGapPreserved, $"{side}: chat gap should be off when chat closed");
+        Assert(placement.OrbAvoided && !placement.Bounds.IntersectsWith(orb),
+            $"{side}: closed-chat content overlaps orb at {placement.Bounds}");
+        AssertInside(placement.Bounds, WorkArea(), $"{side} closed");
+        Assert(matches(placement.Bounds), $"{side}: did not use configured side at {placement.Bounds}");
+    }
+
+    // Near the right edge the configured Right side has no room, so the
+    // closed-chat panel must fall back without covering the orb.
+    var edgeOrb = new Rect(1420, 420, 92, 92);
+    var edge = ContentLayout.Place(
+        WorkArea(), edgeOrb.Left, edgeOrb.Top, PopupPanelSide.Right, Rect.Empty, 340, 420);
+    Assert(edge.OrbAvoided && !edge.Bounds.IntersectsWith(edgeOrb),
+        "right-edge fallback overlapped orb");
+    AssertInside(edge.Bounds, WorkArea(), "right-edge fallback");
+}
+
+static void SmallWorkAreaStaysInside()
+{
+    var work = new Rect(0, 0, 800, 600);
+    var orb = new Rect(354, 254, 92, 92);
+    var chats = new[]
+    {
+        new Rect(458, 240, 300, 120),
+        new Rect(58, 240, 284, 120),
+        new Rect(250, 202, 300, 40),
+        new Rect(250, 358, 300, 40)
+    };
+    foreach (var side in new[]
+             {
+                 PopupPanelSide.Left, PopupPanelSide.Right,
+                 PopupPanelSide.Top, PopupPanelSide.Bottom
+             })
+    {
+        foreach (var chat in chats)
+        {
+            // Skip chat positions that are themselves off-screen.
+            if (chat.Right > work.Width || chat.Bottom > work.Height)
+                continue;
+            var placement = ContentLayout.Place(work, orb.Left, orb.Top, side, chat, 340, 420);
+            AssertInside(placement.Bounds, work, $"{side} small chat={chat}");
+            Assert(!placement.Bounds.IntersectsWith(chat),
+                $"{side}: small work area content overlaps chat={chat} at {placement.Bounds}");
+            Assert(placement.OrbAvoided && !placement.Bounds.IntersectsWith(orb),
+                $"{side}: small work area content overlaps orb at {placement.Bounds}");
+        }
+
+        var closed = ContentLayout.Place(work, orb.Left, orb.Top, side, Rect.Empty, 340, 420);
+        AssertInside(closed.Bounds, work, $"{side} small closed");
+        Assert(closed.OrbAvoided && !closed.Bounds.IntersectsWith(orb),
+            $"{side}: small closed content overlaps orb at {closed.Bounds}");
+    }
+}
+
+static void TightTopEdgeNeverOverlaps()
+{
+    // Chat very near the top: only a sliver of room above. The fallback must
+    // stay inside the work area without covering chat or orb.
+    var orb = new Rect(733, 700, 92, 92);
+    foreach (var chatTop in new[] { 0.0, 2.0, 12.0, 30.0, 120.0, 255.0, 256.0, 320.0 })
+    {
+        var chat = new Rect(837, chatTop, 340, 140);
+        var placement = ContentLayout.Place(
+            WorkArea(), orb.Left, orb.Top, PopupPanelSide.Right, chat, 340, 420);
+        AssertInside(placement.Bounds, WorkArea(), $"chatTop={chatTop}");
+        Assert(!placement.Bounds.IntersectsWith(chat),
+            $"chatTop={chatTop}: overlap chat at {placement.Bounds}");
+        Assert(placement.OrbAvoided && !placement.Bounds.IntersectsWith(orb),
+            $"chatTop={chatTop}: overlap orb at {placement.Bounds}");
+    }
+}
+
+static void AssertInside(Rect bounds, Rect work, string context)
+{
+    Assert(bounds.Width >= ContentLayout.MinWidth - 0.01
+           && bounds.Width <= ContentLayout.MaxWidth + 0.01,
+        $"{context}: width out of range: {bounds.Width}");
+    Assert(bounds.Height >= 1 && bounds.Height <= ContentLayout.MaxHeight + 0.01,
+        $"{context}: height out of range: {bounds.Height}");
+    Assert(bounds.Left >= work.Left - 0.01 && bounds.Top >= work.Top - 0.01
+           && bounds.Right <= work.Right + 0.01 && bounds.Bottom <= work.Bottom + 0.01,
+        $"{context}: bounds outside work area: {bounds}");
+}
+
 static void Assert(bool condition, string message)
 {
     if (!condition)
         throw new InvalidOperationException(message);
 }
+

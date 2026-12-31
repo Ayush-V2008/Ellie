@@ -294,8 +294,31 @@ class HUD:
             ("content_text", str(text), (clean_frames, interval_ms or 0, bool(big)))
         )
 
+    def show_content_ascii_frames(
+        self,
+        title: str,
+        frames: list[str],
+        fps: float = 2.0,
+    ) -> None:
+        clean_frames = [str(frame) for frame in (frames or []) if str(frame)]
+        if not clean_frames:
+            return
+        self._queue.put(
+            (
+                "content_ascii_frames",
+                str(title or ""),
+                (clean_frames, max(0.5, float(fps or 2.0))),
+            )
+        )
+
     def show_content_image(self, path: str) -> None:
         self._queue.put(("content_image", str(path), ""))
+
+    def show_content_face(self) -> None:
+        self._queue.put(("content_face", "", ""))
+
+    def hide_content_face(self) -> None:
+        self._queue.put(("content_face_hide", "", ""))
 
     def hide_content(self) -> None:
         self._queue.put(("content_hide", "", ""))
@@ -416,8 +439,22 @@ class HUD:
                     if big:
                         payload["big"] = True
                     self._send_renderer(payload)
+                elif kind == "content_ascii_frames":
+                    frames, fps = extra
+                    self._send_renderer(
+                        {
+                            "type": "content_ascii_frames",
+                            "title": value,
+                            "frames": frames,
+                            "fps": fps,
+                        }
+                    )
                 elif kind == "content_image":
                     self._send_renderer({"type": "content_image", "path": value})
+                elif kind == "content_face":
+                    self._send_renderer({"type": "content_face"})
+                elif kind == "content_face_hide":
+                    self._send_renderer({"type": "content_face_hide"})
                 elif kind == "content_hide":
                     self._send_renderer({"type": "content_hide"})
                 elif kind == "content_clear":
