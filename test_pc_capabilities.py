@@ -121,6 +121,27 @@ class RegistryFlowTests(CapabilityBase):
                 fn.assert_called_once()
                 self.assertTrue(result.success)
 
+    def test_stt_near_miss_power_phrases_route_to_registry(self):
+        with patch.object(self.handler, "_shutdown_pc", return_value=("Shutting down the PC.", True)) as fn:
+            first = self.handler.handle("set down pc")
+            self.assertEqual(first.action, "shutdown_pc_confirm")
+            self.assertIn("confirm shutdown", first.message.lower())
+            fn.assert_not_called()
+            done = self.handler.handle("and form set down")
+        fn.assert_called_once()
+        self.assertEqual(done.action, "shutdown_pc")
+
+    def test_pending_confirmation_survives_unrelated_utterance(self):
+        with patch.object(self.handler, "_delete_target", return_value=("Moved.", True)) as fn:
+            first = self.handler.handle("delete notes.txt")
+            self.assertEqual(first.action, "delete_confirm")
+            unrelated = self.handler.handle("what time is it")
+            self.assertTrue(unrelated.handled)
+            fn.assert_not_called()
+            done = self.handler.handle("yes")
+        fn.assert_called_once_with("notes.txt")
+        self.assertEqual(done.action, "delete")
+
     def test_cancel_leaves_action_unexecuted(self):
         with patch.object(self.handler, "_delete_target") as fn:
             self.handler.handle("delete notes.txt")
@@ -204,6 +225,16 @@ class DeleteSafetyTests(CapabilityBase):
         self.assertNotIn("unlink", source)
         self.assertNotIn("rmtree", source)
 
+    def test_delete_target_parses_from_desktop_suffix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            desktop = home / "Desktop"
+            target_dir = desktop / "Test Folder"
+            target_dir.mkdir(parents=True)
+            with patch.object(local_commands.Path, "home", return_value=home):
+                resolved = self.handler._resolve_user_path("Test Folder from Desktop")
+        self.assertEqual(resolved, target_dir.resolve())
+
 
 class AppResolutionTests(CapabilityBase):
     def test_registry_app_entry_resolves_and_launches(self):
@@ -230,6 +261,46 @@ class AppResolutionTests(CapabilityBase):
                 resolved = self.handler.resolve_app("pathtool")
         self.assertIsNotNone(resolved)
         self.assertEqual(resolved.source, "path")
+
+    def test_open_requires_visible_window_not_just_process(self):
+        resolved = self.handler.resolve_app("notepad")
+        with (
+            patch.object(self.handler, "_matching_app_pids", side_effect=[{123}, {123}, set()]),
+            patch.object(self.handler, "_visible_windows", return_value=[]),
+            patch.object(local_commands.time, "sleep"),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "notepad", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertFalse(ok)
+        self.assertIn("exited before opening a window", message)
+
+        with (
+            patch.object(self.handler, "_matching_app_pids", return_value={123}),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(10, "Untitled - Notepad", 123, "Notepad")],
+            ),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "notepad", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertTrue(ok)
+        self.assertEqual(message, "Opened Notepad.")
+
+
+class ShutdownErrorTests(unittest.TestCase):
+    def test_shutdown_failure_reports_exact_error_and_exit_code(self):
+        failed = SimpleNamespace(returncode=5, stdout="", stderr="Access is denied.")
+        with patch.object(local_commands.subprocess, "run", return_value=failed):
+            message, ok = local_commands.LocalCommandHandler._shutdown_pc()
+        self.assertFalse(ok)
+        self.assertIn("Access is denied", message)
+        self.assertIn("exit code 5", message)
+        with patch.object(local_commands.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            message, ok = local_commands.LocalCommandHandler._shutdown_pc()
+        self.assertTrue(ok)
 
 
 class _FakeProc:

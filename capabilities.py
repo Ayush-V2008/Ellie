@@ -72,6 +72,9 @@ class _ProbeHandler(pc_actions.PCActionCommandHandler):
             return None
         return self._blocked(action)
 
+    def _control_enabled(self) -> bool:
+        return self._gate_on
+
     def _run(self, action: str, func):
         if not self._gate_on:
             return self._blocked(action)

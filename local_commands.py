@@ -42,6 +42,8 @@ import pc_capabilities
 
 log = logging.getLogger(__name__)
 
+_LAUNCH_REQUESTED = object()
+
 _INTERNAL_BRIGHTNESS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 $action = '__ACTION__'
@@ -789,7 +791,7 @@ class LocalCommandHandler:
         if matched is not None:
             capability, payload = matched
             target = pc_capabilities.target_for(payload)
-            if not control_state.is_enabled():
+            if not self._control_enabled():
                 self._log_action_event(
                     raw, capability.key, capability.tier, "blocked", target=target
                 )
@@ -866,15 +868,19 @@ class LocalCommandHandler:
         if pending is None:
             return None
         capability, payload, phrase, _pending_source = pending
+        canonical = pc_capabilities.canonical_control_flat(flat)
         allowed = (
             pc_capabilities.GENERIC_YES
             if capability.tier == pc_capabilities.CONFIRM
-            else set(capability.confirm_phrases)
+            else {
+                pc_capabilities.canonical_control_flat(phrase_item)
+                for phrase_item in capability.confirm_phrases
+            }
         )
-        if flat in allowed:
+        if canonical in allowed:
             self._clear_pending_confirmations()
             return self._execute_capability(capability, payload, phrase, source)
-        if flat in pc_capabilities.GENERIC_NO:
+        if canonical in pc_capabilities.GENERIC_NO:
             self._clear_pending_confirmations()
             self._log_action_event(
                 phrase,
@@ -887,7 +893,7 @@ class LocalCommandHandler:
             return CommandResult(True, capability.cancel_text, True, f"{capability.key}_cancelled")
         if (
             capability.tier == pc_capabilities.DANGEROUS
-            and flat in (set(pc_capabilities.GENERIC_YES) | {"confirm"})
+            and canonical in (set(pc_capabilities.GENERIC_YES) | {"confirm"})
         ):
             # Keep the pending request alive until the explicit phrase is used.
             phrase_example = capability.confirm_phrases[0] if capability.confirm_phrases else "confirm"
@@ -905,7 +911,7 @@ class LocalCommandHandler:
                 True,
                 f"{capability.key}_confirm",
             )
-        self._clear_pending_confirmations()
+        # An unrelated utterance must not silently discard a pending confirmation.
         return None
 
     def _resolve_capability_handler(self, handler_name: str):
@@ -924,7 +930,7 @@ class LocalCommandHandler:
         source: str,
     ) -> CommandResult:
         target = pc_capabilities.target_for(payload)
-        if not control_state.is_enabled():
+        if not self._control_enabled():
             self._log_action_event(
                 phrase, capability.key, capability.tier, "blocked", target=target
             )
@@ -974,8 +980,12 @@ class LocalCommandHandler:
             return None
         return cls._blocked(action)
 
+    @staticmethod
+    def _control_enabled() -> bool:
+        return control_state.is_enabled()
+
     def _run(self, action: str, func) -> CommandResult:
-        if not control_state.is_enabled():
+        if not self._control_enabled():
             return self._blocked(action)
         try:
             message, success = func()
@@ -1005,21 +1015,45 @@ class LocalCommandHandler:
     def _shutdown_pc() -> tuple[str, bool]:
         if os.name != "nt":
             return "Shutting down is only supported on Windows.", False
-        try:
-            subprocess.Popen(["shutdown", "/s", "/t", "0"], close_fds=True)
-        except OSError as exc:
-            return f"Could not shut down the PC: {LocalCommandHandler._short_error(exc)}", False
-        return "Shutting down the PC.", True
+        return LocalCommandHandler._run_shutdown_command(["shutdown", "/s", "/t", "0"], "shut down")
 
     @staticmethod
     def _restart_pc() -> tuple[str, bool]:
         if os.name != "nt":
             return "Restarting is only supported on Windows.", False
+        return LocalCommandHandler._run_shutdown_command(["shutdown", "/r", "/t", "0"], "restart")
+
+    @staticmethod
+    def _run_shutdown_command(args: Sequence[str], label: str) -> tuple[str, bool]:
         try:
-            subprocess.Popen(["shutdown", "/r", "/t", "0"], close_fds=True)
+            proc = subprocess.run(
+                list(args),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+                close_fds=True,
+            )
+        except FileNotFoundError:
+            return f"Could not {label} the PC: Windows shutdown.exe was not found.", False
+        except subprocess.TimeoutExpired:
+            return f"Could not {label} the PC: the shutdown command timed out.", False
         except OSError as exc:
-            return f"Could not restart the PC: {LocalCommandHandler._short_error(exc)}", False
-        return "Restarting the PC.", True
+            return (
+                f"Could not {label} the PC: {LocalCommandHandler._short_error(exc)}",
+                False,
+            )
+        if proc.returncode == 0:
+            return (f"Shutting down the PC." if label == "shut down" else "Restarting the PC."), True
+        detail = (proc.stderr or proc.stdout or "").strip().replace("\n", " ")
+        if not detail:
+            detail = "no error text"
+        return (
+            f"Windows refused to {label} the PC: {detail[:220]} (exit code {proc.returncode}).",
+            False,
+        )
 
     @staticmethod
     def _sleep_pc(action: str = "sleep") -> tuple[str, bool]:
@@ -1048,6 +1082,17 @@ class LocalCommandHandler:
         raw = (target or "").strip().strip("\"'")
         if not raw:
             return None
+        location = None
+        location_match = re.search(
+            r"\s+(?:from|on|in)\s+(?:the\s+)?(desktop|documents|downloads|pictures|videos|music)\s*$",
+            raw,
+            re.IGNORECASE,
+        )
+        if location_match:
+            location = location_match.group(1).lower()
+            raw = raw[: location_match.start()].strip().strip("\"'")
+            if not raw:
+                return None
         expanded = Path(os.path.expandvars(os.path.expanduser(raw)))
         candidates: list[Path] = []
         if expanded.is_absolute():
@@ -1055,16 +1100,27 @@ class LocalCommandHandler:
         else:
             candidates.append(Path.cwd() / expanded)
             home = Path.home()
-            bases = [
-                home / "Desktop",
-                home / "OneDrive" / "Desktop",
-                home / "Documents",
-                home / "OneDrive" / "Documents",
-                home / "Downloads",
-                home / "Pictures",
-                home / "Videos",
-                home / "Music",
-            ]
+            folder = {
+                "desktop": "Desktop",
+                "documents": "Documents",
+                "downloads": "Downloads",
+                "pictures": "Pictures",
+                "videos": "Videos",
+                "music": "Music",
+            }.get(location)
+            if folder:
+                bases = [home / folder, home / "OneDrive" / folder]
+            else:
+                bases = [
+                    home / "Desktop",
+                    home / "OneDrive" / "Desktop",
+                    home / "Documents",
+                    home / "OneDrive" / "Documents",
+                    home / "Downloads",
+                    home / "Pictures",
+                    home / "Videos",
+                    home / "Music",
+                ]
             candidates.extend(base / expanded for base in bases)
         for candidate in candidates:
             try:
@@ -2061,21 +2117,40 @@ class LocalCommandHandler:
         handle,
         before_pids: set[int],
     ) -> tuple[str, bool]:
-        # Shell/URI launches and mocked launch helpers do not expose a handle;
-        # in that case report the launch request rather than pretending to verify.
-        if not isinstance(handle, subprocess.Popen):
+        # Mocked/unknown launch helpers do not expose a real launch signal.
+        if handle is not _LAUNCH_REQUESTED and not isinstance(handle, subprocess.Popen):
             return f"Opening {resolved.display_name}.", True
-        deadline = time.monotonic() + 6.0
+        deadline = time.monotonic() + 8.0
+        seen_pids: set[int] = set()
         while time.monotonic() < deadline:
-            if handle.poll() is None:
-                return f"Opened {resolved.display_name}.", True
             if psutil is not None:
                 current = self._matching_app_pids(resolved, target)
-                if current - before_pids:
-                    return f"Opened {resolved.display_name}.", True
-            time.sleep(0.25)
+                new_pids = current - before_pids
+                seen_pids.update(new_pids)
+                if new_pids:
+                    for _hwnd, _title, pid, _cls in self._visible_windows():
+                        if pid in new_pids:
+                            return f"Opened {resolved.display_name}.", True
+                elif seen_pids and not current:
+                    return (
+                        f"{resolved.display_name} started but exited before opening a window.",
+                        False,
+                    )
+            if isinstance(handle, subprocess.Popen) and handle.poll() is not None:
+                if not seen_pids:
+                    return (
+                        f"{resolved.display_name} exited before opening a window "
+                        f"(exit code {handle.returncode}).",
+                        False,
+                    )
+            time.sleep(0.2)
+        if seen_pids:
+            return (
+                f"{resolved.display_name} started but no window appeared within 8 seconds.",
+                False,
+            )
         return (
-            f"I tried to open {resolved.display_name}, but I couldn't confirm it started.",
+            f"I tried to open {resolved.display_name}, but no process or window appeared.",
             False,
         )
 
@@ -2092,14 +2167,14 @@ class LocalCommandHandler:
                 )
             except OSError as exc:
                 raise RuntimeError(f"Windows could not launch the app ({exc})") from exc
-            return None
+            return _LAUNCH_REQUESTED
         if shortcut.path is None:
             raise RuntimeError(f"No launch target for {shortcut.display_name}")
         try:
             self._startfile(str(shortcut.path))
         except OSError as exc:
             raise RuntimeError(f"Windows could not open the shortcut ({exc})") from exc
-        return None
+        return _LAUNCH_REQUESTED
 
     def _launch_common(self, spec: AppSpec):
         # 1) Known executable locations.
@@ -2114,14 +2189,13 @@ class LocalCommandHandler:
                 if found:
                     candidate = Path(found)
             if candidate is not None:
-                if candidate.suffix.lower() == ".exe" and candidate.is_file():
-                    return subprocess.Popen([str(candidate)], cwd=str(candidate.parent))
                 self._startfile(str(candidate))
-                return None
+                return _LAUNCH_REQUESTED
             if raw.lower() == "calc.exe":
                 # Shell:AppsFolder alias - works even if calc.exe is not on PATH.
                 try:
-                    return subprocess.Popen(["calc.exe"], close_fds=True)
+                    self._startfile("calc.exe")
+                    return _LAUNCH_REQUESTED
                 except OSError:
                     pass
 
@@ -2132,7 +2206,8 @@ class LocalCommandHandler:
                 return self._launch_shortcut(shortcut)
             exe = self._locate_godot()
             if exe is not None:
-                return subprocess.Popen([str(exe)], cwd=str(exe.parent))
+                self._startfile(str(exe))
+                return _LAUNCH_REQUESTED
 
         # 3) Matching Start Menu shortcut (also covers Store / PWA installs).
         shortcut = self.start_menu.find_named(spec.shortcut_names) if spec.shortcut_names else None
@@ -2143,14 +2218,14 @@ class LocalCommandHandler:
         if spec.uri and spec.uri != "notepad.exe":
             try:
                 self._startfile(spec.uri)
-                return None
+                return _LAUNCH_REQUESTED
             except OSError:
                 pass
 
         # 5) Web fallback (Spotify Web, YouTube Music).
         if spec.url:
             if webbrowser.open(spec.url, new=2):
-                return None
+                return _LAUNCH_REQUESTED
             raise RuntimeError("no browser was available for the web fallback")
 
         raise RuntimeError(f"{spec.display_name} does not seem to be installed")

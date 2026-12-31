@@ -54,6 +54,17 @@ def _flat(text: str) -> str:
     return " ".join(cleaned.split())
 
 
+def canonical_control_flat(flat: str) -> str:
+    """Normalize common STT near-misses for power/control phrases."""
+    value = " ".join((flat or "").lower().split())
+    value = re.sub(r"^(?:and|in|um|uh)\s+form\b", "confirm", value)
+    value = re.sub(r"\b(?:set|sit|sat|shot|shoot|shed)\s+down\b", "shutdown", value)
+    value = re.sub(r"\bshut\s+down\b", "shutdown", value)
+    value = re.sub(r"\bconfirm\s+shut\s*down\b", "confirm shutdown", value)
+    value = re.sub(r"\b(?:re|we)\s+start\b", "restart", value)
+    return " ".join(value.split())
+
+
 def _website(handler, text, flat):
     import pc_actions
 
@@ -122,19 +133,19 @@ def _lock(handler, text, flat):
 
 
 def _shutdown(handler, text, flat):
-    return () if _SHUTDOWN_RE.fullmatch(flat) else None
+    return () if _SHUTDOWN_RE.fullmatch(canonical_control_flat(flat)) else None
 
 
 def _restart(handler, text, flat):
-    return () if _RESTART_RE.fullmatch(flat) else None
+    return () if _RESTART_RE.fullmatch(canonical_control_flat(flat)) else None
 
 
 def _sleep(handler, text, flat):
-    return ("sleep",) if _SLEEP_RE.fullmatch(flat) else None
+    return ("sleep",) if _SLEEP_RE.fullmatch(canonical_control_flat(flat)) else None
 
 
 def _hibernate(handler, text, flat):
-    return ("hibernate",) if _HIBERNATE_RE.fullmatch(flat) else None
+    return ("hibernate",) if _HIBERNATE_RE.fullmatch(canonical_control_flat(flat)) else None
 
 
 def _power_saver(handler, text, flat):
