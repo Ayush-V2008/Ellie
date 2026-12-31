@@ -76,9 +76,11 @@ public sealed class ProceduralSceneControl : FrameworkElement
     public double AverageRenderMilliseconds => _renderMsSamples > 0 ? _renderMsSum / _renderMsSamples : 0;
     public bool IsPaused => _paused;
 
-    public bool ShowScene(string? sceneName)
+    public bool ShowScene(string? sceneName, IReadOnlyDictionary<string, double>? parameters = null)
     {
-        var scene = ProceduralSceneRegistry.Create(sceneName);
+        var scene = ProceduralSceneRegistry.Create(
+            sceneName,
+            parameters is null ? null : new SceneParams(parameters));
         if (scene is null)
             return false;
 

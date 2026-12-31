@@ -234,7 +234,7 @@ public sealed class BouquetScene : IProceduralScene
         public char Glyph;
     }
 
-    private readonly RoseSpec[] _specs =
+    private static readonly RoseSpec[] DefaultSpecs =
     {
         new(0.500, 0.205, 0.128, 2, true, 0.500, 0.872, 0.00),
         new(0.315, 0.295, 0.114, 0, true, 0.430, 0.892, 0.05),
@@ -258,9 +258,18 @@ public sealed class BouquetScene : IProceduralScene
     private readonly RibbonPoint[] _ribbonPoints;
     private readonly FallingPetal[] _fallingPetals;
     private readonly Sparkle[] _sparkles;
+    private readonly RoseSpec[] _specs;
+    private readonly double _speed;
+    private readonly int _ribbonPalette;
 
-    public BouquetScene()
+    public BouquetScene(SceneParams? parameters = null)
     {
+        _speed = parameters?.GetClamped("speed", 1.0, 0.4, 2.5) ?? 1.0;
+        _ribbonPalette = Math.Clamp(
+            parameters?.GetInt("ribbon", 0) ?? 0, 0, 2);
+        var roseCount = Math.Clamp(parameters?.GetInt("roses", 9) ?? 9, 4, DefaultSpecs.Length);
+        var paletteShift = Math.Clamp(parameters?.GetInt("palette", 0) ?? 0, 0, 2);
+        _specs = BuildSpecs(roseCount, paletteShift);
         Timeline = new SceneTimeline();
         Timeline.Add("stems", 0.0, 2.0, SceneEasing.EaseInOutCubic);
         Timeline.Add("leaves", 1.5, 2.1, SceneEasing.EaseInOutCubic);
@@ -268,7 +277,7 @@ public sealed class BouquetScene : IProceduralScene
         Timeline.Add("bloom", 3.8, 3.4, SceneEasing.EaseInOutCubic);
         Timeline.Add("gather", 6.6, 1.9, SceneEasing.EaseInOutCubic);
         Timeline.Add("petals", 8.0, 2.4, SceneEasing.Linear);
-        Duration = Math.Max(10.4, Timeline.Duration);
+        Duration = Math.Max(10.4, Timeline.Duration) / _speed;
 
         _stems = BuildStems(out _stemPoints);
         _leaves = BuildLeaves(out _leafPoints);
@@ -284,6 +293,20 @@ public sealed class BouquetScene : IProceduralScene
         PointCount = _stemPoints.Length + _leafPoints.Length + _rosePoints.Length
             + _calyxPoints.Length + _wrapPoints.Length + _ribbonPoints.Length
             + fallingCount + _sparkles.Length;
+    }
+
+    private static RoseSpec[] BuildSpecs(int count, int paletteShift)
+    {
+        var specs = new RoseSpec[count];
+        for (var i = 0; i < count; i++)
+        {
+            var spec = DefaultSpecs[i];
+            var palette = (spec.Palette + paletteShift) % 3;
+            specs[i] = new RoseSpec(
+                spec.X, spec.Y, spec.Radius, palette, spec.Opens,
+                spec.SpreadX, spec.BottomY, spec.Stagger);
+        }
+        return specs;
     }
 
     public string Name => "bouquet";
@@ -351,17 +374,38 @@ public sealed class BouquetScene : IProceduralScene
         }
     }
 
-    private static void RibbonPalette(double shade, double highlight, out double r, out double g, out double b)
+    private static void RibbonPalette(int palette, double shade, double highlight, out double r, out double g, out double b)
     {
         shade = SceneMath.Clamp01(shade);
         highlight = SceneMath.Clamp01(highlight);
         var t = SceneMath.SmoothStep(shade);
-        r = SceneMath.Lerp(0.34, 0.86, t);
-        g = SceneMath.Lerp(0.02, 0.08, t);
-        b = SceneMath.Lerp(0.07, 0.19, t);
-        r = SceneMath.Lerp(r, 1.00, highlight);
-        g = SceneMath.Lerp(g, 0.50, highlight);
-        b = SceneMath.Lerp(b, 0.55, highlight);
+        switch (palette % 3)
+        {
+            case 1:
+                r = SceneMath.Lerp(0.52, 0.96, t);
+                g = SceneMath.Lerp(0.10, 0.38, t);
+                b = SceneMath.Lerp(0.30, 0.62, t);
+                r = SceneMath.Lerp(r, 1.00, highlight);
+                g = SceneMath.Lerp(g, 0.80, highlight);
+                b = SceneMath.Lerp(b, 0.90, highlight);
+                break;
+            case 2:
+                r = SceneMath.Lerp(0.52, 0.94, t);
+                g = SceneMath.Lerp(0.34, 0.74, t);
+                b = SceneMath.Lerp(0.06, 0.26, t);
+                r = SceneMath.Lerp(r, 1.00, highlight);
+                g = SceneMath.Lerp(g, 0.94, highlight);
+                b = SceneMath.Lerp(b, 0.66, highlight);
+                break;
+            default:
+                r = SceneMath.Lerp(0.34, 0.86, t);
+                g = SceneMath.Lerp(0.02, 0.08, t);
+                b = SceneMath.Lerp(0.07, 0.19, t);
+                r = SceneMath.Lerp(r, 1.00, highlight);
+                g = SceneMath.Lerp(g, 0.50, highlight);
+                b = SceneMath.Lerp(b, 0.55, highlight);
+                break;
+        }
     }
 
     private StemInfo[] BuildStems(out StemPoint[] points)
@@ -684,7 +728,7 @@ public sealed class BouquetScene : IProceduralScene
 
         void Add(double dx, double dy, double shade, double highlight, double alpha, double size, char glyph)
         {
-            RibbonPalette(shade, highlight, out var r, out var g, out var b);
+            RibbonPalette(_ribbonPalette, shade, highlight, out var r, out var g, out var b);
             var grain = 0.94 + rng.NextDouble() * 0.12;
             list.Add(new RibbonPoint
             {
@@ -836,7 +880,7 @@ public sealed class BouquetScene : IProceduralScene
                     });
                 }
             }
-            var startRose = _specs[i % 7];
+            var startRose = _specs[i % _specs.Length];
             petals[i] = new FallingPetal
             {
                 Points = points.ToArray(),
@@ -889,6 +933,7 @@ public sealed class BouquetScene : IProceduralScene
 
     public void Update(double time, ScenePointBuffer buffer)
     {
+        time *= _speed;
         buffer.Clear();
         var stemsE = Timeline.Eased("stems", time);
         var leavesE = Timeline.Eased("leaves", time);

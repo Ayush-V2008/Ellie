@@ -17,6 +17,7 @@ import csv
 import io
 import logging
 import queue
+import random
 import re
 import threading
 import time
@@ -28,6 +29,7 @@ from typing import Callable
 import numpy as np
 
 import art_generator
+import art_registry
 import ascii_art
 import chat_history
 import config
@@ -41,6 +43,7 @@ from hud import HUD
 from local_chat import OllamaChat, OllamaError
 from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
 import mood_art
+import mood_engine
 from mood_art import classify_mood, is_praise_for_art
 from sense_voice import SenseVoiceSTT, SenseVoiceError
 from screen_awareness import (
@@ -147,6 +150,37 @@ _BOUQUET_RE = re.compile(
     r"(?:(?:can|could|would|will)\s+you\s+)?"
     r"(?:make|draw|show|create|grow|give)\s+"
     r"(?:(?:me|us)\s+)?(?:a\s+|the\s+|some\s+)?bouquet(?:\s+of\s+flowers)?[.!?]*",
+    re.IGNORECASE,
+)
+_SCENE_DIRECT_RE = re.compile(
+    r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:make|draw|show|create|grow|give)\s+"
+    r"(?:(?:me|us)\s+)?(?:a\s+|the\s+|some\s+)?"
+    r"(?P<scene>bouquet(?:\s+of\s+flowers)?|flowers|galaxy|tree(?:\s+with\s+falling\s+leaves)?|heart|rain)"
+    r"[.!?]*|(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:make\s+it\s+rain|let\s+it\s+rain)[.!?]*",
+    re.IGNORECASE,
+)
+_SURPRISE_ART_RE = re.compile(
+    r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:surprise\s+me|"
+    r"(?:make|create|show|give)\s+(?:(?:me|us)\s+)?(?:something|anything)"
+    r"(?:\s+(?:nice|cool|pretty|fun|special))?|"
+    r"(?:make|create)\s+(?:(?:me|us)\s+)?(?:some\s+|a\s+(?:piece\s+of\s+)?)?art|"
+    r"(?:show|give)\s+(?:me|us)\s+(?:some\s+)?art)[.!?]*",
+    re.IGNORECASE,
+)
+_FEELING_RE = re.compile(
+    r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:how\s+are\s+you\s+feeling|how\s+do\s+you\s+feel|how'?s\s+your\s+mood|"
+    r"what'?s\s+your\s+mood|how\s+is\s+your\s+mood|tell\s+me\s+how\s+you\s+feel)"
+    r"(?:\s+(?:right\s+now|today|currently|in\s+numbers|in\s+values))?[.!?]*",
+    re.IGNORECASE,
+)
+_MOOD_NUMBERS_RE = re.compile(
+    r"\b(?:numbers?|values?|scores?|percent(?:age)?|scale|0\s*(?:to|-|\u2013)\s*1)\b",
     re.IGNORECASE,
 )
 _DRAW_RE = re.compile(
@@ -327,6 +361,8 @@ class EllieAssistant:
         self._art_face_visible = False
         self._art_draw_lock = threading.Lock()
         self._art_draw_seq = 0
+        self._mood_engine = mood_engine.MoodEngine()
+        self._art_rng = random.Random()
 
         self._events: "queue.Queue[tuple]" = queue.Queue()
         self._gen_lock = threading.Lock()
@@ -917,7 +953,105 @@ class EllieAssistant:
         )
         log.info("SCENE_SHOW name=bouquet source=procedural")
         self.hud.show_content_scene("bouquet")
+        engine = self._mood()
+        if engine is not None:
+            engine.on_art_created()
         return "Here's a bouquet, growing just for you.", True
+
+    def _mood(self):
+        return getattr(self, "_mood_engine", None)
+
+    def _art_random(self) -> random.Random:
+        rng = getattr(self, "_art_rng", None)
+        if rng is None:
+            rng = random.Random()
+            self._art_rng = rng
+        return rng
+
+    def _local_feeling(self, text: str) -> tuple[str, bool]:
+        engine = self._mood()
+        if engine is None:
+            return "I'm feeling steady and glad you asked.", True
+        include_numbers = bool(_MOOD_NUMBERS_RE.search(text or ""))
+        return engine.feeling_sentence(include_numbers=include_numbers), True
+
+    def _local_show_scene(
+        self, scene: str, params: dict | None, reply: str
+    ) -> tuple[str, bool]:
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up.", True
+        self._invalidate_art_draw()
+        engine = self._mood()
+        legacy = "playful"
+        if engine is not None:
+            legacy = mood_engine.LEGACY_MOOD.get(engine.mood_label(), "playful")
+        self._art_visible = True
+        self._art_face_visible = False
+        mood_art.set_current_art(
+            legacy,
+            f"[Procedural {scene} scene]",
+            visible=True,
+            generated=False,
+            saveable=False,
+        )
+        log.info("SCENE_SHOW name=%s params=%s source=procedural", scene, params or {})
+        if params:
+            self.hud.show_content_scene(scene, params)
+        else:
+            self.hud.show_content_scene(scene)
+        if engine is not None:
+            engine.on_art_created()
+        return reply, True
+
+    def _recent_user_lines(self, limit: int = 4) -> list[str]:
+        try:
+            messages = self.chat.history_messages()
+        except Exception:  # noqa: BLE001 - optional history
+            return []
+        if not isinstance(messages, (list, tuple)):
+            return []
+        lines = []
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "user":
+                lines.append(str(message.get("text") or ""))
+        return lines[-limit:]
+
+    def _local_surprise_art(self) -> tuple[str, bool]:
+        engine = self._mood()
+        rng = self._art_random()
+        if engine is None:
+            label, last_scene = "happy", None
+        else:
+            label = engine.mood_label()
+            last_scene = engine.last_scene
+        selection_label = label
+        if (
+            engine is not None
+            and label in ("happy", "proud", "mischievous", "excited")
+            and engine.values["affection"] > 0.70
+            and last_scene != "heart"
+        ):
+            selection_label = "affection"
+        user_low = mood_engine.user_seems_sad_or_tired(self._recent_user_lines())
+        comfort = bool(user_low and rng.random() < 0.25)
+        scene = art_registry.choose_scene(
+            selection_label, rng, last_scene=last_scene, comfort=comfort
+        )
+        params = art_registry.params_for(scene, selection_label, rng, comfort=comfort)
+        reply = art_registry.line_for(
+            scene, selection_label, comfort=comfort, params=params, rng=rng
+        )
+        log.info(
+            "SCENE_PICK mood=%s scene=%s comfort=%s params=%s last=%s",
+            selection_label,
+            scene,
+            comfort,
+            params,
+            last_scene,
+        )
+        if engine is not None:
+            engine.note_scene(scene)
+        return self._local_show_scene(scene, params, reply)
 
     # ---------------------------------------------------------- ASCII art (Gemini)
     @staticmethod
@@ -1333,8 +1467,26 @@ class EllieAssistant:
         if _FACE_SHOW_RE.fullmatch(flat):
             reply, _ = self._local_show_face()
             return reply
+        if _FEELING_RE.fullmatch(flat):
+            reply, _ = self._local_feeling(text)
+            return reply
+        if _SURPRISE_ART_RE.fullmatch(flat):
+            reply, _ = self._local_surprise_art()
+            return reply
         if _BOUQUET_RE.fullmatch(flat):
             reply, _ = self._local_show_bouquet()
+            return reply
+        direct_scene = _SCENE_DIRECT_RE.fullmatch(flat)
+        if direct_scene is not None:
+            scene = (direct_scene.groupdict().get("scene") or "rain").strip()
+            if scene.startswith("bouquet") or scene == "flowers":
+                reply, _ = self._local_show_bouquet()
+                return reply
+            if scene.startswith("tree"):
+                scene = "tree"
+            params = art_registry.default_params(scene)
+            reply = art_registry.SCENES[scene]["default_line"]
+            reply, _ = self._local_show_scene(scene, params, reply)
             return reply
         ascii_subject = self._extract_ascii_subject(text)
         if ascii_subject is not None:
@@ -1373,6 +1525,9 @@ class EllieAssistant:
             return None
         log.info("ART_PRAISE_DISMISS text=%r", text)
         self._save_current_art_to_collection("praise")
+        engine = self._mood()
+        if engine is not None:
+            engine.on_art_praised()
         self._invalidate_art_draw()
         self._art_visible = False
         self._art_face_visible = False
@@ -2190,6 +2345,14 @@ class EllieAssistant:
             print(f"Ellie (vision): {reply}")
             self._speak_reply(reply, gen)
             return
+
+        # Mood reacts locally to every user turn (no model call).
+        engine = self._mood()
+        if engine is not None:
+            try:
+                engine.on_user_message(text)
+            except Exception:  # noqa: BLE001 - mood must never break chat
+                log.exception("Mood update failed")
 
         # ---- LOCAL CONTENT WINDOW COMMANDS (draw / close) -------------------
         content_reply = self._maybe_handle_local_content_intent(text)

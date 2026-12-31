@@ -244,7 +244,7 @@ public partial class ContentWindow : Window
         BeginParticleHide(null);
     }
 
-    public void ShowScene(string sceneName)
+    public void ShowScene(string sceneName, IReadOnlyDictionary<string, double>? parameters = null)
     {
         if (_isPinned)
             return;
@@ -262,7 +262,7 @@ public partial class ContentWindow : Window
         SceneView.Visibility = Visibility.Visible;
         _contentMode = ContentMode.Scene;
         ShowWithoutActivation();
-        if (!SceneView.ShowScene(sceneName))
+        if (!SceneView.ShowScene(sceneName, parameters))
         {
             ClearContent();
             return;

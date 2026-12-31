@@ -297,7 +297,7 @@ public partial class OrbPopupWindow : Window
                 break;
             case "content_scene":
                 UpdateContentWindowAnchor();
-                _contentWindow.ShowScene(ReadString(root, "scene"));
+                _contentWindow.ShowScene(ReadString(root, "scene"), ReadSceneParams(root));
                 break;
             case "content_face_hide":
                 _contentWindow.HideFace();
@@ -1604,5 +1604,21 @@ public partial class OrbPopupWindow : Window
                 items.Add(item.GetString() ?? "");
         }
         return items;
+    }
+
+    private static Dictionary<string, double>? ReadSceneParams(JsonElement root)
+    {
+        if (!root.TryGetProperty("params", out var value)
+            || value.ValueKind != JsonValueKind.Object)
+            return null;
+        var parameters = new Dictionary<string, double>();
+        foreach (var property in value.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.Number
+                && property.Value.TryGetDouble(out var number)
+                && double.IsFinite(number))
+                parameters[property.Name] = number;
+        }
+        return parameters.Count > 0 ? parameters : null;
     }
 }

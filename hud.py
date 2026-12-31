@@ -317,8 +317,11 @@ class HUD:
     def show_content_face(self) -> None:
         self._queue.put(("content_face", "", ""))
 
-    def show_content_scene(self, scene: str = "bouquet") -> None:
-        self._queue.put(("content_scene", str(scene or "bouquet"), ""))
+    def show_content_scene(self, scene: str = "bouquet", params: dict | None = None) -> None:
+        payload = ""
+        if params:
+            payload = json.dumps(params, separators=(",", ":"), sort_keys=True)
+        self._queue.put(("content_scene", str(scene or "bouquet"), payload))
 
     def hide_content_face(self) -> None:
         self._queue.put(("content_face_hide", "", ""))
@@ -457,7 +460,13 @@ class HUD:
                 elif kind == "content_face":
                     self._send_renderer({"type": "content_face"})
                 elif kind == "content_scene":
-                    self._send_renderer({"type": "content_scene", "scene": value})
+                    message = {"type": "content_scene", "scene": value}
+                    if extra:
+                        try:
+                            message["params"] = json.loads(extra)
+                        except (TypeError, ValueError):
+                            log.warning("Ignoring malformed scene params: %r", extra)
+                    self._send_renderer(message)
                 elif kind == "content_face_hide":
                     self._send_renderer({"type": "content_face_hide"})
                 elif kind == "content_hide":

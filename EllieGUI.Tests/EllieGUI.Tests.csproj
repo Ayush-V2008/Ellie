@@ -9,6 +9,10 @@
   <ItemGroup>
     <Compile Include="..\EllieGUI\ChatHistory.cs" Link="ChatHistory.cs"/>
     <Compile Include="..\EllieGUI\BouquetScene.cs" Link="BouquetScene.cs"/>
+    <Compile Include="..\EllieGUI\GalaxyScene.cs" Link="GalaxyScene.cs"/>
+    <Compile Include="..\EllieGUI\HeartScene.cs" Link="HeartScene.cs"/>
+    <Compile Include="..\EllieGUI\RainScene.cs" Link="RainScene.cs"/>
+    <Compile Include="..\EllieGUI\TreeScene.cs" Link="TreeScene.cs"/>
     <Compile Include="..\EllieGUI\ContentLayout.cs" Link="ContentLayout.cs"/>
     <Compile Include="..\EllieGUI\ProceduralScene.cs" Link="ProceduralScene.cs"/>
     <Compile Include="..\EllieGUI\ProceduralSceneControl.cs" Link="ProceduralSceneControl.cs"/>

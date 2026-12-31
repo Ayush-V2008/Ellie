@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using EllieGUI;
 
@@ -19,7 +19,9 @@ var tests = new (string Name, Action Run)[]
     ("fallback never overlaps chat or orb when the top edge is tight", TightTopEdgeNeverOverlaps),
     ("procedural bouquet timeline and point budget are valid", BouquetTimelineAndBudget),
     ("procedural bouquet animates through every phase within panel bounds", BouquetPhasesAndBounds),
-    ("procedural scene registry resolves reusable scene names", ProceduralSceneRegistryTests)
+    ("procedural scene registry resolves reusable scene names", ProceduralSceneRegistryTests),
+    ("procedural scenes keep the point budget and stay in panel bounds", AllScenesBudgetAndBounds),
+    ("procedural scene parameters animate safely within ranges", SceneParameterRanges)
 };
 
 foreach (var (name, run) in tests)
@@ -425,12 +427,90 @@ static void BouquetPhasesAndBounds()
 
 static void ProceduralSceneRegistryTests()
 {
-    Assert(ProceduralSceneRegistry.IsKnown("bouquet"), "bouquet should be known");
+    foreach (var name in new[] { "bouquet", "galaxy", "tree", "heart", "rain" })
+        Assert(ProceduralSceneRegistry.IsKnown(name), $"{name} should be known");
     Assert(ProceduralSceneRegistry.IsKnown(" Bouquet "), "scene names should trim/case-fold");
     Assert(!ProceduralSceneRegistry.IsKnown("unknown"), "unknown scene accepted");
     Assert(ProceduralSceneRegistry.Create("unknown") is null, "unknown scene created");
     var scene = ProceduralSceneRegistry.Create("bouquet");
     Assert(scene is BouquetScene && scene.Name == "bouquet", "bouquet scene not created");
+}
+
+static void AllScenesBudgetAndBounds()
+{
+    foreach (var name in ProceduralSceneRegistry.SceneNames)
+    {
+        var scene = ProceduralSceneRegistry.Create(name);
+        Assert(scene is not null, $"{name} scene not created");
+        Assert(scene!.Name == name, $"{name} name mismatch: {scene.Name}");
+        Assert(scene.PointCount is >= 25000 and <= 40000,
+            $"{name} point budget out of range: {scene.PointCount}");
+        Assert(scene.Timeline.Phases.Count >= 3, $"{name} needs at least 3 phases");
+        Assert(scene.Duration is >= 3.0 and <= 20.0, $"{name} duration out of range: {scene.Duration}");
+        var buffer = new ScenePointBuffer();
+        for (var t = 0.0; t <= scene.Duration + 1.5; t += 0.5)
+        {
+            scene.Update(t, buffer);
+            Assert(buffer.Count <= 40000, $"{name} t={t:0.0} exceeded buffer: {buffer.Count}");
+            for (var i = 0; i < buffer.Count; i++)
+            {
+                ref var p = ref buffer.Points[i];
+                Assert(float.IsFinite(p.X) && float.IsFinite(p.Y), $"{name} t={t:0.0} non-finite point {i}");
+                Assert(p.X >= -0.01f && p.X <= 1.01f && p.Y >= -0.01f && p.Y <= 1.01f,
+                    $"{name} t={t:0.0} point {i} out of panel: {p.X},{p.Y}");
+                Assert(p.R is >= 0 and <= 1 && p.G is >= 0 and <= 1 && p.B is >= 0 and <= 1,
+                    $"{name} t={t:0.0} color out of range at {i}");
+                Assert(p.A is > 0 and <= 1 && p.Size > 0, $"{name} t={t:0.0} alpha/size invalid at {i}");
+            }
+        }
+        scene.Update(scene.Duration + 2.0, buffer);
+        Assert(buffer.Count >= 25000, $"{name} final idle count too low: {buffer.Count}");
+    }
+}
+
+static void SceneParameterRanges()
+{
+    var defaults = new BouquetScene();
+    var custom = new BouquetScene(new SceneParams(new Dictionary<string, double>
+    {
+        ["roses"] = 6, ["palette"] = 2, ["ribbon"] = 1, ["speed"] = 1.3
+    }));
+    Assert(custom.PointCount is >= 25000 and <= 40000,
+        $"parameterized bouquet point count out of range: {custom.PointCount}");
+    Assert(custom.PointCount < defaults.PointCount, "fewer roses should use fewer points");
+    Assert(custom.Duration < defaults.Duration, "faster bouquet should finish sooner");
+    var buffer = new ScenePointBuffer();
+    custom.Update(custom.Duration + 1.0, buffer);
+    Assert(buffer.Count > 20000, $"parameterized bouquet idle too empty: {buffer.Count}");
+    for (var i = 0; i < buffer.Count; i++)
+    {
+        ref var p = ref buffer.Points[i];
+        Assert(p.X >= -0.01f && p.X <= 1.01f && p.Y >= -0.01f && p.Y <= 1.01f,
+            $"parameterized bouquet point {i} out of panel: {p.X},{p.Y}");
+    }
+
+    foreach (var name in new[] { "galaxy", "tree", "heart", "rain" })
+    {
+        var parameters = new SceneParams(new Dictionary<string, double>
+        {
+            ["palette"] = 2, ["speed"] = 1.6, ["tilt"] = 0.4, ["bloom"] = 0.9,
+            ["pulse"] = 1.4, ["intensity"] = 1.4
+        });
+        var scene = ProceduralSceneRegistry.Create(name, parameters);
+        Assert(scene is not null, $"{name} with parameters not created");
+        Assert(scene!.PointCount is >= 25000 and <= 40000,
+            $"{name} with parameters point budget out of range: {scene.PointCount}");
+        for (var t = 0.0; t <= scene.Duration + 1.5; t += 0.45)
+        {
+            scene.Update(t, buffer);
+            for (var i = 0; i < buffer.Count; i++)
+            {
+                ref var p = ref buffer.Points[i];
+                Assert(p.X >= -0.01f && p.X <= 1.01f && p.Y >= -0.01f && p.Y <= 1.01f,
+                    $"{name} params t={t:0.00} point {i} out of panel: {p.X},{p.Y}");
+            }
+        }
+    }
 }
 
 static void AssertInside(Rect bounds, Rect work, string context)
@@ -450,4 +530,3 @@ static void Assert(bool condition, string message)
     if (!condition)
         throw new InvalidOperationException(message);
 }
-

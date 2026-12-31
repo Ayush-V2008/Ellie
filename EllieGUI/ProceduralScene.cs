@@ -187,9 +187,38 @@ public interface IProceduralScene
     void Update(double time, ScenePointBuffer buffer);
 }
 
+/// <summary>Numeric scene parameters sent by the local art registry.</summary>
+public sealed class SceneParams
+{
+    private readonly IReadOnlyDictionary<string, double>? _values;
+
+    public SceneParams(IReadOnlyDictionary<string, double>? values = null)
+    {
+        _values = values;
+    }
+
+    public double GetDouble(string name, double fallback)
+    {
+        if (_values is not null
+            && _values.TryGetValue(name, out var value)
+            && double.IsFinite(value))
+        {
+            return value;
+        }
+        return fallback;
+    }
+
+    public int GetInt(string name, int fallback)
+        => (int)Math.Round(GetDouble(name, fallback), MidpointRounding.AwayFromZero);
+
+    public double GetClamped(string name, double fallback, double minimum, double maximum)
+        => Math.Clamp(GetDouble(name, fallback), minimum, maximum);
+}
+
 public static class ProceduralSceneRegistry
 {
-    public static IReadOnlyList<string> SceneNames { get; } = new[] { "bouquet" };
+    public static IReadOnlyList<string> SceneNames { get; } =
+        new[] { "bouquet", "galaxy", "tree", "heart", "rain" };
 
     public static bool IsKnown(string? name)
     {
@@ -200,10 +229,19 @@ public static class ProceduralSceneRegistry
 
     public static IProceduralScene? Create(string? name)
     {
+        return Create(name, null);
+    }
+
+    public static IProceduralScene? Create(string? name, SceneParams? parameters)
+    {
         var key = (name ?? "").Trim().ToLowerInvariant();
         return key switch
         {
-            "bouquet" => new BouquetScene(),
+            "bouquet" => new BouquetScene(parameters),
+            "galaxy" => new GalaxyScene(parameters),
+            "tree" => new TreeScene(parameters),
+            "heart" => new HeartScene(parameters),
+            "rain" => new RainScene(parameters),
             _ => null
         };
     }
