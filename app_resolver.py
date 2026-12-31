@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,10 +56,35 @@ _VERSION_SUFFIX_RE = re.compile(
     r"(?:\s+v?\d+(?:\.\d+)+|\s+v\d+(?:\s+\d+)*|\s+\d+(?:\s+\d+)+)$"
 )
 _CACHE: dict[str, object] = {}
+_CACHE_AT: dict[str, float] = {}
+CACHE_TTL_SECONDS = 300.0
 
 
 def clear_cache() -> None:
     _CACHE.clear()
+    _CACHE_AT.clear()
+
+
+def _cache_get(key: str):
+    if key not in _CACHE:
+        return None
+    age = time.monotonic() - _CACHE_AT.get(key, 0.0)
+    if age > CACHE_TTL_SECONDS:
+        _CACHE.pop(key, None)
+        _CACHE_AT.pop(key, None)
+        return None
+    return list(_CACHE[key])  # type: ignore[arg-type]
+
+
+def _cache_set(key: str, value) -> None:
+    _CACHE[key] = value
+    _CACHE_AT[key] = time.monotonic()
+
+
+def refresh_all() -> dict[str, dict[str, int]]:
+    """Force-clear all app caches and rebuild enumeration counts."""
+    clear_cache()
+    return classify_counts()
 
 
 @dataclass(frozen=True)
@@ -130,8 +156,9 @@ def _query_forms(query: str) -> tuple[str, str]:
 
 
 def query_start_apps() -> list[tuple[str, str]]:
-    if "_start_apps" in _CACHE:
-        return list(_CACHE["_start_apps"])  # type: ignore[arg-type]
+    cached = _cache_get("_start_apps")
+    if cached is not None:
+        return cached
     if os.name != "nt":
         return []
     script = (
@@ -160,7 +187,7 @@ def query_start_apps() -> list[tuple[str, str]]:
         for item in data
         if isinstance(item, dict) and item.get("Name") and item.get("AppID")
     ]
-    _CACHE["_start_apps"] = results
+    _cache_set("_start_apps", results)
     return results
 
 
@@ -193,8 +220,10 @@ def default_shortcut_roots() -> list[Path]:
 
 def enumerate_shortcuts(roots: Iterable[Path] | None = None) -> list[ResolvedTarget]:
     cache_key = None if roots is not None else "_shortcuts"
-    if cache_key and cache_key in _CACHE:
-        return list(_CACHE[cache_key])  # type: ignore[arg-type]
+    if cache_key:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
     results: list[ResolvedTarget] = []
     for root in (list(roots) if roots is not None else default_shortcut_roots()):
         if not root.exists():
@@ -220,13 +249,14 @@ def enumerate_shortcuts(roots: Iterable[Path] | None = None) -> list[ResolvedTar
         except OSError:
             continue
     if cache_key:
-        _CACHE[cache_key] = results
+        _cache_set(cache_key, results)
     return results
 
 
 def enumerate_app_paths() -> list[ResolvedTarget]:
-    if "_app_paths" in _CACHE:
-        return list(_CACHE["_app_paths"])  # type: ignore[arg-type]
+    cached = _cache_get("_app_paths")
+    if cached is not None:
+        return cached
     if os.name != "nt":
         return []
     results: list[ResolvedTarget] = []
@@ -270,13 +300,14 @@ def enumerate_app_paths() -> list[ResolvedTarget]:
                             str(exe_path), path=exe_path,
                         )
                     )
-    _CACHE["_app_paths"] = results
+    _cache_set("_app_paths", results)
     return results
 
 
 def enumerate_path_apps() -> list[ResolvedTarget]:
-    if "_path_apps" in _CACHE:
-        return list(_CACHE["_path_apps"])  # type: ignore[arg-type]
+    cached = _cache_get("_path_apps")
+    if cached is not None:
+        return cached
     results: list[ResolvedTarget] = []
     seen: set[str] = set()
     for raw in os.environ.get("PATH", "").split(os.pathsep):
@@ -301,7 +332,7 @@ def enumerate_path_apps() -> list[ResolvedTarget]:
                 )
         except OSError:
             continue
-    _CACHE["_path_apps"] = results
+    _cache_set("_path_apps", results)
     return results
 
 
@@ -450,8 +481,9 @@ def classify_counts() -> dict[str, dict[str, int]]:
 
 
 def _raw_start_apps() -> list[ResolvedTarget]:
-    if "_raw_start_apps" in _CACHE:
-        return list(_CACHE["_raw_start_apps"])  # type: ignore[arg-type]
+    cached = _cache_get("_raw_start_apps")
+    if cached is not None:
+        return cached
     results: list[ResolvedTarget] = []
     for name, app_id in query_start_apps():
         kind = classify_app_id(app_id)
@@ -463,7 +495,7 @@ def _raw_start_apps() -> list[ResolvedTarget]:
                 kind, launch, app_id=app_id,
             )
         )
-    _CACHE["_raw_start_apps"] = results
+    _cache_set("_raw_start_apps", results)
     return results
 
 

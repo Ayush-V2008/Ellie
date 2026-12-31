@@ -149,6 +149,7 @@ class CommandVRAMHookTests(unittest.TestCase):
         resolved = ResolvedApp("Brave", common=COMMON_APPS["brave"])
         with (
             patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_windows_for", return_value=[]),
             patch.object(self.handler, "_launch_common") as launch,
             patch.object(self.handler, "_watch_vram_app") as watch,
         ):

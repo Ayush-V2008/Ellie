@@ -72,6 +72,12 @@ def _website(handler, text, flat):
     return (url, url) if url is not None else None
 
 
+def _refresh_apps(handler, text, flat):
+    if flat in {"refresh apps", "refresh app list", "reload apps", "reload app list"}:
+        return ()
+    return None
+
+
 def _scroll(handler, text, flat):
     import pc_actions
 
@@ -233,9 +239,11 @@ def _open(handler, text, flat):
 
 
 REGISTRY: tuple[ActionCapability, ...] = (
-    ActionCapability("open_website", "open a website", SAFE, "pc_actions._open_url",
+    ActionCapability("refresh_apps", "refresh apps", SAFE, "_refresh_apps",
+                     "", ("refresh apps", "reload apps"), _refresh_apps),
+    ActionCapability("open_website", "open website", SAFE, "pc_actions._open_url",
                      "", ("open website github", "visit example.com"), _website),
-    ActionCapability("scroll", "scroll up/down", SAFE, "pc_actions._scroll",
+    ActionCapability("scroll", "scroll", SAFE, "pc_actions._scroll",
                      "", ("scroll down",), _scroll),
     ActionCapability("switch_window", "switch window / alt-tab", SAFE, "pc_actions._switch_window",
                      "", ("switch to notepad", "alt tab"), _switch),
@@ -293,7 +301,7 @@ REGISTRY: tuple[ActionCapability, ...] = (
     ActionCapability("kill_app", "kill app", CONFIRM, "_kill_app",
                      "Force-kill {target} and its process tree? Unsaved work may be lost. Say yes to confirm or no to cancel.",
                      ("kill notepad",), _kill, cancel_text="Okay, I won't force-kill it."),
-    ActionCapability("delete", "delete to Recycle Bin", CONFIRM, "_delete_target",
+    ActionCapability("delete", "delete file", CONFIRM, "_delete_target",
                      "Move {target} to the Recycle Bin? Say yes to confirm or no to cancel.",
                      ("delete temp.txt",), _delete, cancel_text="Okay, nothing deleted."),
     ActionCapability("open_app", "open app", SAFE, "_open_app",

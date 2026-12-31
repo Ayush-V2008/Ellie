@@ -65,6 +65,28 @@ class RegistryShapeTests(unittest.TestCase):
 
 
 class RegistryFlowTests(CapabilityBase):
+    def test_refresh_apps_command_rebuilds_caches_and_reports_counts(self):
+        control_state.set_enabled(False, "ui")
+        counts = {
+            "start_apps": {"packaged": 2},
+            "start_menu_shortcuts": {"win32_exe": 3},
+            "app_paths": {"win32_exe": 4},
+            "path": {"win32_exe": 5},
+            "shell_folders": {"shell_folder": 6},
+        }
+        with (
+            patch.object(local_commands.app_resolver, "classify_counts", return_value=counts),
+            patch.object(local_commands.app_resolver, "clear_cache") as clear,
+            patch.object(self.handler.start_menu, "refresh") as refresh,
+        ):
+            result = self.handler.handle("refresh apps")
+        clear.assert_called_once()
+        refresh.assert_called_once()
+        self.assertTrue(result.handled and result.success)
+        self.assertEqual(result.action, "refresh_apps")
+        self.assertIn("2 StartApps", result.message)
+        self.assertIn("5 PATH", result.message)
+
     def test_safe_action_runs_immediately_and_logs_jsonl(self):
         with patch.object(self.handler, "_volume", return_value=("Volume up.", True)) as fn:
             result = self.handler.handle("volume up", source="typed")
@@ -82,10 +104,16 @@ class RegistryFlowTests(CapabilityBase):
 
     def test_confirm_tier_asks_once_then_acts_on_yes(self):
         with patch.object(self.handler, "_kill_app", return_value=("Force-killed Notepad.", True)) as fn:
+          with patch.object(
+              self.handler,
+              "_kill_candidates",
+              return_value=("ok", "", [123], "Notepad.exe (PIDs 123)"),
+          ):
             first = self.handler.handle("kill notepad")
             fn.assert_not_called()
             self.assertEqual(first.action, "kill_app_confirm")
             self.assertIn("yes", first.message.lower())
+            self.assertIn("Notepad.exe", first.message)
             second = self.handler.handle("yes")
         fn.assert_called_once_with("notepad")
         self.assertTrue(second.success)
@@ -316,6 +344,46 @@ class AppResolutionTests(CapabilityBase):
         self.assertTrue(ok)
         self.assertEqual(message, "Opened Notepad.")
 
+    def test_open_verification_ignores_preexisting_window(self):
+        resolved = self.handler.resolve_app("notepad")
+        with (
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "Notepad", 99, "Notepad")]),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(local_commands.time, "monotonic", side_effect=[0.0, 0.1, 9.0]),
+            patch.object(local_commands.time, "sleep"),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "notepad", local_commands._LAUNCH_REQUESTED, set(), before_hwnds={1}
+            )
+        self.assertFalse(ok)
+
+    def test_open_app_reports_already_running_instead_of_false_success(self):
+        resolved = local_commands.ResolvedApp(
+            "Settings", kind="packaged", launch_target="shell:AppsFolder\\settings"
+        )
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_matching_windows_for", return_value=[55]),
+            patch.object(self.handler, "_launch_resolved") as launch,
+        ):
+            message, ok = self.handler._open_app("settings")
+        launch.assert_not_called()
+        self.assertTrue(ok)
+        self.assertIn("already running", message.lower())
+
+    def test_resolver_cache_expires_after_ttl(self):
+        import app_resolver
+
+        app_resolver.clear_cache()
+        try:
+            with patch.object(app_resolver.time, "monotonic", return_value=100.0):
+                app_resolver._cache_set("demo", [1, 2])
+            with patch.object(app_resolver.time, "monotonic", return_value=100.0 + app_resolver.CACHE_TTL_SECONDS + 1):
+                self.assertIsNone(app_resolver._cache_get("demo"))
+        finally:
+            app_resolver.clear_cache()
+
 
 class ShutdownErrorTests(unittest.TestCase):
     def test_shutdown_failure_reports_exact_error_and_exit_code(self):
@@ -405,7 +473,7 @@ class CloseAppTests(CapabilityBase):
         child = _FakeProc(101, "notepad.exe", alive=True)
         root.children_list.append(child)
         with (
-            patch.object(self.handler, "_matching_app_pids", return_value={100}),
+            patch.object(self.handler, "_iter_processes", return_value=[root]),
             patch.object(self.handler, "_visible_windows", return_value=[]),
             patch.object(local_commands.psutil, "Process", return_value=root),
         ):
@@ -414,6 +482,28 @@ class CloseAppTests(CapabilityBase):
         self.assertIn("force-killed", message.lower())
         self.assertEqual(child.terminated, 1)
         self.assertEqual(root.terminated, 1)
+
+    def test_kill_candidates_ambiguous_refuses_multiple_names(self):
+        root = _FakeProc(100, "code.exe", alive=True)
+        names = {100: "code.exe", 101: "runner.exe"}
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[root]),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "Code Runner", 101, "X")]),
+            patch.object(
+                local_commands.psutil,
+                "Process",
+                side_effect=lambda pid: SimpleNamespace(
+                    name=lambda: names.get(pid, "x.exe"),
+                    parents=lambda: [],
+                ),
+            ),
+        ):
+            status, message, pids, summary = self.handler._kill_candidates("code")
+        self.assertEqual(status, "ambiguous")
+        self.assertEqual(pids, [])
+        self.assertIn("code.exe", summary.lower())
+        self.assertIn("runner.exe", summary.lower())
+        self.assertIn("multiple", message.lower())
 
 
 class VoiceSwitchChatTests(unittest.TestCase):

@@ -748,7 +748,6 @@ class LocalCommandHandler:
             for key, spec in COMMON_APPS.items()
         }
         self._raw_transcript = ""
-        self._registry_entries_cache: list[ShortcutEntry] | None = None
 
     # ------------------------------------------------------------------ entry
     def handle(self, transcript: str, *, source: str = "voice") -> CommandResult:
@@ -801,6 +800,20 @@ class LocalCommandHandler:
                 return self._blocked(capability.key)
             if capability.tier == pc_capabilities.SAFE:
                 return self._execute_capability(capability, payload, raw, source)
+            prompt_text = pc_capabilities.confirm_text_for(capability, payload)
+            if capability.key == "kill_app":
+                status, plan_message, _plan_pids, plan_summary = self._kill_candidates(target)
+                if status != "ok":
+                    self._log_action_event(
+                        raw,
+                        capability.key,
+                        capability.tier,
+                        "failed",
+                        target=target,
+                        detail=plan_message,
+                    )
+                    return CommandResult(True, plan_message, status == "none", capability.key)
+                prompt_text += f" Matched: {plan_summary}."
             self._set_pending_action(capability, payload, raw, source)
             self._log_action_event(
                 raw,
@@ -811,7 +824,7 @@ class LocalCommandHandler:
             )
             return CommandResult(
                 True,
-                pc_capabilities.confirm_text_for(capability, payload),
+                prompt_text,
                 True,
                 f"{capability.key}_confirm",
             )
@@ -843,6 +856,27 @@ class LocalCommandHandler:
     ) -> None:
         pc_capabilities.log_action(
             phrase, action, tier, result, target=target, detail=detail
+        )
+
+    def _refresh_apps(self) -> tuple[str, bool]:
+        app_resolver.clear_cache()
+        try:
+            self.start_menu.refresh()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("App index refresh failed: %s", exc)
+        counts = app_resolver.classify_counts()
+
+        def total(source: str) -> int:
+            return sum((counts.get(source) or {}).values())
+
+        return (
+            "App list refreshed: "
+            f"{total('start_apps')} StartApps, "
+            f"{total('start_menu_shortcuts')} shortcuts, "
+            f"{total('app_paths')} App Paths, "
+            f"{total('path')} PATH executables, "
+            f"{total('shell_folders')} shell folders.",
+            True,
         )
 
     def _set_pending_action(
@@ -1861,76 +1895,6 @@ class LocalCommandHandler:
         return target or None
 
     # -------------------------------------------------------------- resolution
-    def _registry_app_entries(self) -> list[ShortcutEntry]:
-        """Installed desktop apps from the Windows App Paths registry keys."""
-        if self._registry_entries_cache is not None:
-            return self._registry_entries_cache
-        entries: list[ShortcutEntry] = []
-        if os.name == "nt":
-            try:
-                import winreg  # type: ignore
-
-                seen: set[str] = set()
-                for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-                    for view in (0, getattr(winreg, "KEY_WOW64_64KEY", 0)):
-                        subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
-                        try:
-                            root = winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view)
-                        except OSError:
-                            continue
-                        with root:
-                            index = 0
-                            while True:
-                                try:
-                                    exe_name = winreg.EnumKey(root, index)
-                                except OSError:
-                                    break
-                                index += 1
-                                try:
-                                    with winreg.OpenKey(root, exe_name) as app_key:
-                                        value, _kind = winreg.QueryValueEx(app_key, "")
-                                except OSError:
-                                    continue
-                                exe_path = Path(os.path.expandvars(str(value).strip().strip('"')))
-                                if not exe_path.is_file():
-                                    continue
-                                raw_name = Path(exe_name).stem
-                                if not raw_name or raw_name.lower() in seen:
-                                    continue
-                                seen.add(raw_name.lower())
-                                display = raw_name.replace("_", " ").strip()
-                                normalized = normalize_app_name(display)
-                                entries.append(
-                                    ShortcutEntry(
-                                        display,
-                                        normalized,
-                                        _compact(normalized),
-                                        exe_path,
-                                        "registry",
-                                    )
-                                )
-            except Exception as exc:  # noqa: BLE001
-                log.debug("App Paths registry discovery failed: %s", exc)
-        self._registry_entries_cache = entries
-        return entries
-
-    def _path_app_entry(self, query: str) -> ShortcutEntry | None:
-        """Resolve an executable on PATH (e.g. 'notepad', 'code')."""
-        if os.name != "nt":
-            return None
-        name = (query or "").strip().strip('"')
-        if not name:
-            return None
-        found = shutil.which(name)
-        if not found and not name.lower().endswith(".exe"):
-            found = shutil.which(name + ".exe")
-        if not found:
-            return None
-        path = Path(found)
-        display = path.stem
-        normalized = normalize_app_name(display)
-        return ShortcutEntry(display, normalized, _compact(normalized), path, "path")
-
     def resolve_app(self, query: str) -> ResolvedApp | None:
         q_norm = normalize_app_name(query)
         if not q_norm:
@@ -2093,6 +2057,9 @@ class LocalCommandHandler:
         if resolved is None:
             return f"I couldn't find an app called {target}.", False
         before_pids = self._matching_app_pids(resolved, target) if psutil is not None else set()
+        before_hwnds = set(self._matching_windows_for(resolved, target))
+        if before_hwnds:
+            return f"{resolved.display_name} is already running.", True
         handle = None
 
         vram_reason = self._vram_reason_for(target, resolved)
@@ -2112,10 +2079,29 @@ class LocalCommandHandler:
                         log.debug("VRAM release hook failed for %s", vram_reason, exc_info=True)
                 raise
             self._watch_vram_app(vram_reason, resolved, target, before_pids)
-            return self._open_verification(resolved, target, handle, before_pids)
+            return self._open_verification(
+                resolved, target, handle, before_pids, before_hwnds=before_hwnds
+            )
 
         handle = self._launch_resolved(resolved)
-        return self._open_verification(resolved, target, handle, before_pids)
+        return self._open_verification(
+            resolved, target, handle, before_pids, before_hwnds=before_hwnds
+        )
+
+    def _matching_windows_for(self, resolved: ResolvedApp, target: str) -> list[int]:
+        display_norm = normalize_app_name(resolved.display_name)
+        tokens = self._meaningful_tokens(target) | self._meaningful_tokens(resolved.display_name)
+        pids = self._matching_app_pids(resolved, target) if psutil is not None else set()
+        matches: list[int] = []
+        for hwnd, title, pid, cls in self._visible_windows():
+            if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+                continue
+            title_norm = normalize_app_name(title)
+            if pid in pids or (
+                display_norm and (title_norm == display_norm or display_norm in title_norm)
+            ) or (tokens and tokens & set(title_norm.split())):
+                matches.append(hwnd)
+        return matches
 
     def _launch_resolved(self, resolved: ResolvedApp):
         if resolved.common is not None:
@@ -2162,6 +2148,8 @@ class LocalCommandHandler:
         target: str,
         handle,
         before_pids: set[int],
+        *,
+        before_hwnds: set[int] | None = None,
     ) -> tuple[str, bool]:
         # Mocked/unknown launch helpers do not expose a real launch signal.
         if handle is not _LAUNCH_REQUESTED and not isinstance(handle, subprocess.Popen):
@@ -2170,7 +2158,9 @@ class LocalCommandHandler:
             display_norm = normalize_app_name(resolved.display_name)
             deadline = time.monotonic() + 8.0
             while time.monotonic() < deadline:
-                for _hwnd, title, _pid, _cls in self._visible_windows():
+                for hwnd, title, _pid, _cls in self._visible_windows():
+                    if before_hwnds and hwnd in before_hwnds:
+                        continue
                     title_norm = normalize_app_name(title)
                     if display_norm and (
                         title_norm == display_norm or display_norm in title_norm
@@ -2186,7 +2176,9 @@ class LocalCommandHandler:
         display_norm = normalize_app_name(resolved.display_name)
         title_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(resolved.display_name)
         while time.monotonic() < deadline:
-            for _hwnd, title, _pid, _cls in self._visible_windows():
+            for hwnd, title, _pid, _cls in self._visible_windows():
+                if before_hwnds and hwnd in before_hwnds:
+                    continue
                 title_norm = normalize_app_name(title)
                 if display_norm and (
                     title_norm == display_norm
@@ -2568,26 +2560,113 @@ class LocalCommandHandler:
             False,
         )
 
-    def _kill_app(self, target: str) -> tuple[str, bool]:
-        """Force-kill an app's process tree after explicit confirmation."""
+    def _kill_candidates(self, target: str) -> tuple[str, str, list[int], str]:
+        """Return (status, message, pids, summary) using exact name matches."""
         if psutil is None:
-            return "Killing apps needs the psutil package. Please install requirements.", False
+            return ("error", "Killing apps needs the psutil package. Please install requirements.", [], "")
         resolved = self.resolve_app(target)
         if resolved is None:
-            return f"I couldn't find an app called {target}.", False
+            return ("error", f"I couldn't find an app called {target}.", [], "")
         if resolved.kind == app_resolver.SHELL:
-            return f"{resolved.display_name} is a shell folder, not an app process; there's nothing to kill.", False
+            return (
+                "error",
+                f"{resolved.display_name} is a shell folder, not an app process; there's nothing to kill.",
+                [],
+                "",
+            )
         name = resolved.display_name
         protected = self._protected_pids()
-        pids = set(self._matching_app_pids(resolved, target))
-        q_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(name)
-        for _hwnd, title, pid, _cls in self._visible_windows():
-            if pid in protected:
+        expected_names: set[str] = set()
+        expected_compacts: set[str] = set()
+
+        def expect(raw: str) -> None:
+            low = (raw or "").strip().lower()
+            if not low:
+                return
+            expected_names.add(low)
+            if not low.endswith(".exe"):
+                expected_names.add(low + ".exe")
+            expected_compacts.add(_compact(Path(low).stem))
+
+        if resolved.common is not None:
+            for pattern in resolved.common.process_patterns:
+                if "*" not in pattern and "?" not in pattern:
+                    expect(pattern)
+        if resolved.shortcut is not None and resolved.shortcut.path is not None:
+            expect(resolved.shortcut.path.name)
+        expect(target)
+        expect(name)
+
+        names_by_pid: dict[int, str] = {}
+        for proc in self._iter_processes():
+            try:
+                pname = (proc.info.get("name") or "")
+            except Exception:
                 continue
-            if self._title_matches(title, q_tokens, resolved.shortcut):
-                pids.add(pid)
-        if not pids:
-            return f"{name} doesn't seem to be running.", True
+            if proc.pid in protected or proc.pid <= 4 or not pname:
+                continue
+            low = pname.lower()
+            stem = _compact(Path(low).stem)
+            if low in expected_names or stem in expected_compacts:
+                names_by_pid[proc.pid] = pname
+
+        display_norm = normalize_app_name(name)
+        tokens = self._meaningful_tokens(target) | self._meaningful_tokens(name)
+        for _hwnd, title, pid, cls in self._visible_windows():
+            if pid in protected or pid <= 4:
+                continue
+            if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+                continue
+            title_norm = normalize_app_name(title)
+            if not (
+                (display_norm and (title_norm == display_norm or display_norm in title_norm))
+                or (tokens and tokens & set(title_norm.split()))
+            ):
+                continue
+            try:
+                pname = psutil.Process(pid).name()
+            except Exception:
+                continue
+            if (pname or "").lower() == "applicationframehost.exe":
+                continue
+            names_by_pid.setdefault(pid, pname or f"PID {pid}")
+
+        if not names_by_pid:
+            return ("none", f"{name} doesn't seem to be running.", [], "")
+        grouped: dict[str, list[int]] = {}
+        for pid, pname in names_by_pid.items():
+            grouped.setdefault(pname, []).append(pid)
+        summary = "; ".join(
+            f"{pname} (PIDs {', '.join(str(p) for p in sorted(pids))})"
+            for pname, pids in sorted(grouped.items())
+        )
+        if len(grouped) > 1:
+            return (
+                "ambiguous",
+                f"I found multiple possible processes for {name}: {summary}. "
+                "Please use the exact app name so I don't kill the wrong thing.",
+                [],
+                summary,
+            )
+        all_pids = sorted(names_by_pid)
+        if len(all_pids) > 20:
+            return (
+                "ambiguous",
+                f"{name} matches too many processes ({len(all_pids)}): {summary[:200]}. "
+                "Refusing to kill that many at once.",
+                [],
+                summary,
+            )
+        return ("ok", "", all_pids, summary)
+
+    def _kill_app(self, target: str) -> tuple[str, bool]:
+        """Force-kill an app's process tree after explicit confirmation."""
+        status, message, pids, _summary = self._kill_candidates(target)
+        if status != "ok":
+            return message, status == "none"
+        resolved = self.resolve_app(target)
+        name = resolved.display_name if resolved is not None else target
+        protected = self._protected_pids()
         roots = []
         for pid in pids:
             try:
