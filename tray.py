@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
 WM_COMMAND = 0x0111
+WM_COPYDATA = 0x004A
 WM_HOTKEY = 0x0312
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
@@ -28,6 +29,8 @@ WM_APP = 0x8000
 WM_TRAYICON = WM_APP + 20
 WM_UPDATE_TRAY = WM_APP + 21
 WM_GUI_STATUS = WM_APP + 22
+WM_CHAT_STATE = WM_APP + 23
+CHAT_COMMAND_DATA_TAG = 0x454C4C49
 
 WS_POPUP = 0x80000000
 
@@ -124,6 +127,14 @@ class NOTIFYICONDATAW(ctypes.Structure):
         ("dwInfoFlags", wintypes.DWORD),
         ("guidItem", ctypes.c_byte * 16),
         ("hBalloonIcon", wintypes.HICON),
+    ]
+
+
+class COPYDATASTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("dwData", ctypes.c_size_t),
+        ("cbData", wintypes.DWORD),
+        ("lpData", ctypes.c_void_p),
     ]
 
 
@@ -230,6 +241,7 @@ class TrayController:
         on_health_query: Callable[[], int] | None = None,
         on_toggle_screen_awareness: Callable[[], None] | None = None,
         on_restart: Callable[[], None] | None = None,
+        on_submit_command: Callable[[str], None] | None = None,
         initial_mode: str = "auto",
         on_mode_change: Callable[[str], None] | None = None,
         paused_toggle_label: str = "Start listening",
@@ -247,6 +259,7 @@ class TrayController:
         self._on_health_query = on_health_query or (lambda: 0)
         self._on_toggle_screen_awareness = on_toggle_screen_awareness
         self._on_restart = on_restart
+        self._on_submit_command = on_submit_command
         self._on_mode_change = on_mode_change
         self._paused_toggle_label = paused_toggle_label
         mode = str(initial_mode or "auto").strip().lower()
@@ -257,6 +270,7 @@ class TrayController:
 
         self._lock = threading.Lock()
         self._paused = False
+        self._chat_state = 0
         self._tip = f"Ellie — Starting ({hotkey_label})"
         self._hotkey_registered = False
 
@@ -303,6 +317,23 @@ class TrayController:
         with self._lock:
             self._tip = (text or "Ellie")[:127]
         self._request_refresh()
+
+    def set_chat_state(self, state: str) -> None:
+        code = {
+            "Listening": 1,
+            "Idle": 1,
+            "Reviewing": 1,
+            "Thinking": 2,
+            "Executing": 2,
+            "Looking": 2,
+            "Speaking": 3,
+            "Paused": 4,
+            "Error": 5,
+            "Starting": 0,
+            "Loading": 0,
+        }.get(str(state or ""), 0)
+        with self._lock:
+            self._chat_state = code
 
     def set_mode(self, mode: str) -> None:
         normalized = str(mode or "auto").strip().lower()
@@ -403,6 +434,35 @@ class TrayController:
             log.exception("Tray mode callback failed")
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        if msg == WM_CHAT_STATE:
+            with self._lock:
+                return self._chat_state
+
+        if msg == WM_COPYDATA and self._on_submit_command is not None:
+            try:
+                payload = ctypes.cast(
+                    lparam, ctypes.POINTER(COPYDATASTRUCT)
+                ).contents
+                if (
+                    payload.dwData != CHAT_COMMAND_DATA_TAG
+                    or payload.lpData is None
+                    or payload.cbData < ctypes.sizeof(ctypes.c_wchar)
+                    or payload.cbData > 32768
+                    or payload.cbData % ctypes.sizeof(ctypes.c_wchar)
+                ):
+                    return 0
+                text = ctypes.wstring_at(
+                    payload.lpData,
+                    payload.cbData // ctypes.sizeof(ctypes.c_wchar),
+                ).split("\0", 1)[0]
+                if not text.strip():
+                    return 0
+                self._on_submit_command(text)
+                return 1
+            except Exception:
+                log.exception("Could not submit chat command from the control panel")
+                return 0
+
         if msg == WM_GUI_STATUS:
             with self._lock:
                 paused = self._paused

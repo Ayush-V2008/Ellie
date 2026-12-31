@@ -175,6 +175,7 @@ class HUD:
         self._on_typed_command: Callable[[str], None] | None = None
         self._on_transcript_review_cancel: Callable[[int], None] | None = None
         self._on_content_state: Callable[[str, object], None] | None = None
+        self._on_status_change: Callable[[str], None] | None = None
         self._queue: "queue.Queue[tuple]" = queue.Queue()
         self._renderer_events: "queue.Queue[tuple]" = queue.Queue()
         self._closing = False
@@ -358,6 +359,9 @@ class HUD:
     def set_content_state_handler(self, handler: Callable[[str, object], None]) -> None:
         self._on_content_state = handler
 
+    def set_status_change_handler(self, handler: Callable[[str], None]) -> None:
+        self._on_status_change = handler
+
     @property
     def is_transcript_review_open(self) -> bool:
         """True from a review request until it is sent or cancelled."""
@@ -391,6 +395,11 @@ class HUD:
                             "detail": self._format_status_detail(),
                         }
                     )
+                    if self._on_status_change is not None:
+                        try:
+                            self._on_status_change(self._current_state)
+                        except Exception:
+                            log.exception("HUD status change callback failed")
                 elif kind == "transcript":
                     self._transcript = value or "…"
                     self._send_renderer(

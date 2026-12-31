@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\EllieGUI\ChatHistory.cs" Link="ChatHistory.cs"/>
+    <Compile Include="..\EllieGUI\ChatLogEventParser.cs" Link="ChatLogEventParser.cs"/>
     <Compile Include="..\EllieGUI\BouquetScene.cs" Link="BouquetScene.cs"/>
     <Compile Include="..\EllieGUI\GalaxyScene.cs" Link="GalaxyScene.cs"/>
     <Compile Include="..\EllieGUI\HeartScene.cs" Link="HeartScene.cs"/>

@@ -331,7 +331,10 @@
       </Border>
     </StackPanel>
       </TabItem>
-      <TabItem Header="CHAT HISTORY">
+      <TabItem x:Name="ChatTab" Header="CHAT">
+        <local:ChatView x:Name="ChatView"/>
+      </TabItem>
+      <TabItem Header="HISTORY">
         <local:ChatHistoryView x:Name="HistoryView"/>
       </TabItem>
     </TabControl>

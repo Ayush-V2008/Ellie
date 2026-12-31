@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,6 +25,9 @@ public partial class MainWindow : Window
     private const string BackendMutexName = @"Local\EllieAssistantSingleInstance";
     private const uint WmCommand = 0x0111;
     private const uint WmGuiStatus = 0x8016;
+    private const uint WmCopyData = 0x004A;
+    private const uint WmChatState = 0x8017;
+    private const int ChatCommandDataTag = 0x454C4C49;
     private const int ToggleListeningCommand = 1001;
     private const int QuitBackendCommand = 1003;
     private const int FocusHudCommand = 1004;
@@ -42,6 +46,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _bootTimer;
     private readonly DispatcherTimer _backendTimer;
     private readonly DispatcherTimer _controlStateTimer;
+    private readonly DispatcherTimer _chatStateTimer;
     private readonly DispatcherTimer _windowSettingsTimer;
     private readonly Stopwatch _bootClock = new();
     private readonly Stopwatch _restartHandoffClock = new();
@@ -65,6 +70,14 @@ public partial class MainWindow : Window
     private bool _restartHandoffPending;
     private int _restartHandoffSourcePid;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CopyDataStruct
+    {
+        public IntPtr Data;
+        public uint ByteCount;
+        public IntPtr Buffer;
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowW(string? className, string? windowName);
 
@@ -86,6 +99,9 @@ public partial class MainWindow : Window
         Loaded += (_, _) => DarkTitleBar.Apply(this);
         _repositoryRoot = FindRepositoryRoot();
         HistoryView.HistoryFilePath = IOPath.Combine(_repositoryRoot, "data", "chat_history.jsonl");
+        ChatView.HistoryFilePath = HistoryView.HistoryFilePath;
+        ChatView.LogFilePath = IOPath.Combine(_repositoryRoot, "logs", "ellie.log");
+        ChatView.SubmitCommand = SubmitChatCommand;
         _controlStateStore = new ControlStateStore(
             IOPath.Combine(_repositoryRoot, "data", "control_state.json"));
         _windowSettingsStore = new WindowSettingsStore(
@@ -104,6 +120,8 @@ public partial class MainWindow : Window
         _backendTimer.Tick += BackendTimer_Tick;
         _controlStateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _controlStateTimer.Tick += ControlStateTimer_Tick;
+        _chatStateTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _chatStateTimer.Tick += ChatStateTimer_Tick;
         _windowSettingsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
         _windowSettingsTimer.Tick += WindowSettingsTimer_Tick;
         LocationChanged += (_, _) => QueueWindowSettingsSave();
@@ -112,6 +130,7 @@ public partial class MainWindow : Window
         {
             RefreshControlState();
             _controlStateTimer.Start();
+            _chatStateTimer.Start();
             _backendTimer.Start();
             StartBoot(startEllieOnLoad);
         };
@@ -120,6 +139,7 @@ public partial class MainWindow : Window
             _bootTimer.Stop();
             _backendTimer.Stop();
             _controlStateTimer.Stop();
+            _chatStateTimer.Stop();
             _windowSettingsTimer.Stop();
             SaveWindowBounds();
             _backendProcess?.Dispose();
@@ -239,6 +259,69 @@ public partial class MainWindow : Window
     }
 
     private void ControlStateTimer_Tick(object? sender, EventArgs e) => RefreshControlState();
+
+    private void ChatStateTimer_Tick(object? sender, EventArgs e)
+    {
+        var trayWindow = FindTrayWindow();
+        if (trayWindow == IntPtr.Zero
+            || SendMessageTimeoutW(
+                trayWindow, WmChatState, IntPtr.Zero, IntPtr.Zero,
+                0x0002, 800, out var result) == IntPtr.Zero)
+        {
+            ChatView.SetStatus("Offline");
+            return;
+        }
+
+        ChatView.SetStatus(result.ToInt32() switch
+        {
+            1 => "Listening",
+            2 => "Thinking",
+            3 => "Speaking",
+            4 => "Paused",
+            5 => "Error",
+            _ => "Offline"
+        });
+    }
+
+    private bool SubmitChatCommand(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+        var trayWindow = FindTrayWindow();
+        if (trayWindow == IntPtr.Zero)
+            return false;
+
+        var commandBytes = Encoding.Unicode.GetBytes(text + '\0');
+        if (commandBytes.Length > 32768)
+            return false;
+
+        var buffer = IntPtr.Zero;
+        var dataPointer = IntPtr.Zero;
+        try
+        {
+            buffer = Marshal.AllocHGlobal(commandBytes.Length);
+            dataPointer = Marshal.AllocHGlobal(Marshal.SizeOf<CopyDataStruct>());
+            Marshal.Copy(commandBytes, 0, buffer, commandBytes.Length);
+            var payload = new CopyDataStruct
+            {
+                Data = new IntPtr(ChatCommandDataTag),
+                ByteCount = (uint)commandBytes.Length,
+                Buffer = buffer
+            };
+            Marshal.StructureToPtr(payload, dataPointer, false);
+            return SendMessageTimeoutW(
+                    trayWindow, WmCopyData, IntPtr.Zero, dataPointer,
+                    0x0002, 1500, out var result) != IntPtr.Zero
+                && result.ToInt64() == 1;
+        }
+        finally
+        {
+            if (dataPointer != IntPtr.Zero)
+                Marshal.FreeHGlobal(dataPointer);
+            if (buffer != IntPtr.Zero)
+                Marshal.FreeHGlobal(buffer);
+        }
+    }
 
     private void RefreshControlState()
     {

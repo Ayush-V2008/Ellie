@@ -440,10 +440,12 @@ def main() -> int:
         on_health_query=on_health_query,
         on_toggle_screen_awareness=on_toggle_screen_awareness,
         on_restart=on_restart,
+        on_submit_command=assistant.submit_typed_command,
         initial_mode=model_control.get_mode(),
         on_mode_change=assistant.set_model_mode,
         hotkey_label="Ctrl+Alt+E",
     )
+    hud.set_status_change_handler(tray.set_chat_state)
     tray.start()
 
     def handle_sigint(_signum, _frame) -> None:

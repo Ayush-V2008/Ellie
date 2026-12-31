@@ -5,6 +5,8 @@ using EllieGUI;
 var tests = new (string Name, Action Run)[]
 {
     ("parses valid lines and rejects malformed entries", ParseLines),
+    ("parses art and error events from the existing log", ParsesChatLogEvents),
+    ("reports successful app actions from chat exchanges", ParsesAppActions),
     ("filters by message text, role, and source", FiltersEntries),
     ("reads only complete appended lines", ReadsAppendedLines),
     ("writes UI toggle state and reflects voice changes", ReadsExternalControlChanges),
@@ -39,6 +41,41 @@ static void ParseLines()
     Assert(ChatHistoryStore.ParseLine(
         """{"ts":"2026-12-29T12:30:00Z","role":"other","text":"Hello","source":"typed"}""") is null,
         "unsupported role was accepted");
+}
+
+static void ParsesChatLogEvents()
+{
+    var parser = new ChatLogEventParser();
+    Assert(parser.ParseLogLine(
+        "2026-12-31 12:30:00 INFO assistant: SCENE_PICK mood=happy scene=heart comfort=False")
+        == "Art created · Heart · Happy", "scene event should retain its mood");
+    Assert(parser.ParseLogLine(
+        "2026-12-31 12:30:01 INFO assistant: ART_DRAW_START mood=playful topic='little star' big=False")
+        is null, "draw start should wait for the art result");
+    Assert(parser.ParseLogLine(
+        "2026-12-31 12:30:02 INFO assistant: ART_GENERATED source=gemini_generated mood=playful big=False")
+        == "Art created · little star · Playful", "draw result should include topic and mood");
+    Assert(parser.ParseLogLine(
+        "2026-12-31 12:30:03 ERROR assistant: chat failed")
+        == "Ellie error · chat failed", "error event should show its message");
+    Assert(parser.ParseLogLine(
+        "2026-12-31 12:30:04 INFO assistant: SCENE_SHOW name=tree")
+        is null, "scene display should wait for the reply mood");
+    Assert(parser.CompletePendingScene("I'm feeling sad, so I grew a tree.")
+        == "Art created · Tree · Sad", "explicit scene should use the mood in its reply");
+}
+
+static void ParsesAppActions()
+{
+    Assert(ChatLogEventParser.ParseAppAction("open notepad", "Opening Notepad.")
+        == "App opened · Notepad", "successful open should create a system line");
+    Assert(ChatLogEventParser.ParseAppAction("kill notepad", "Closed Notepad.")
+        == "App closed · Notepad", "successful close should create a system line");
+    Assert(ChatLogEventParser.ParseAppAction("open notepad", "I couldn't find that app.")
+        == "App action error · I couldn't find that app",
+        "failed app action should create an error line");
+    Assert(ChatLogEventParser.ParseAppAction("hello", "Hi there.") is null,
+        "ordinary conversation should not create an app event");
 }
 
 static void FiltersEntries()
