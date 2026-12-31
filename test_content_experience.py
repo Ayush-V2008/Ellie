@@ -276,6 +276,56 @@ class LocalContentCommandTests(ArtTestCase):
         instance.hud.hide_content_face.assert_not_called()
 
 
+class ProceduralBouquetCommandTests(ArtTestCase):
+    def make_assistant(self):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance.hud = Mock()
+        instance._art_visible = False
+        instance._art_pinned = False
+        instance._art_face_visible = False
+        instance._art_draw_lock = __import__("threading").Lock()
+        instance._art_draw_seq = 0
+        instance.chat = Mock()
+        return instance
+
+    def test_bouquet_commands_open_procedural_scene_without_gemini(self):
+        for text in ("make a bouquet", "draw a bouquet", "show bouquet"):
+            with self.subTest(text=text):
+                instance = self.make_assistant()
+                reply = instance._maybe_handle_local_content_intent(text)
+                self.assertIsNotNone(reply)
+                self.assertIn("bouquet", reply.lower())
+                instance.hud.show_content_scene.assert_called_once_with("bouquet")
+                instance.hud.show_content_text.assert_not_called()
+                instance.hud.show_content_ascii_frames.assert_not_called()
+                instance.chat.generate_art.assert_not_called()
+                self.assertTrue(instance._art_visible)
+                self.assertFalse(instance._art_face_visible)
+
+    def test_repeating_bouquet_command_restarts_scene(self):
+        instance = self.make_assistant()
+        instance._maybe_handle_local_content_intent("make a bouquet")
+        instance._maybe_handle_local_content_intent("draw a bouquet")
+        self.assertEqual(instance.hud.show_content_scene.call_count, 2)
+        instance._maybe_handle_local_content_intent("close content window")
+        instance.hud.clear_content.assert_called_once()
+
+    def test_pinned_content_is_not_replaced_by_bouquet(self):
+        instance = self.make_assistant()
+        instance._art_pinned = True
+        reply = instance._maybe_handle_local_content_intent("show bouquet")
+        self.assertIn("pinned", reply.lower())
+        instance.hud.show_content_scene.assert_not_called()
+
+    def test_hud_queues_procedural_scene_event(self):
+        import queue
+        import hud
+        instance = object.__new__(hud.HUD)
+        instance._queue = queue.Queue()
+        instance.show_content_scene("bouquet")
+        self.assertEqual(instance._queue.get_nowait(), ("content_scene", "bouquet", ""))
+
+
 class AsciiArtPipelineTests(ArtTestCase):
     def setUp(self):
         super().setUp()
@@ -298,10 +348,15 @@ class AsciiArtPipelineTests(ArtTestCase):
         instance.chat.is_configured = True
         return instance
 
+    @staticmethod
+    def dense_frame():
+        row = " .:-=+*#%@" * 4
+        return "\n".join([row] * 20)
+
     def payload(self, **overrides):
         data = {
             "title": "cat",
-            "frames": [" /\\_/\\\n( o.o )\n > ^ <"],
+            "frames": [self.dense_frame()],
             "fps": 2,
         }
         data.update(overrides)
@@ -324,20 +379,42 @@ class AsciiArtPipelineTests(ArtTestCase):
             "Reply ONLY with JSON, no markdown, no code. Format:\n"
             '{"title":"...","frames":["line1\\nline2\\n..."],"fps":2}\n'
             "Rules: max 48 chars wide, max 28 lines per frame, max 8 frames,\n"
-            "only printable ASCII characters, no tabs, subject must be recognizable,\n"
-            "1 frame if static, multiple frames only if animation adds meaning.",
+            "only printable ASCII characters, no tabs.\n"
+            "For static art use exactly ONE frame: frames is an array with ONE string "
+            "containing all lines separated by \\n escapes, never one string per line.\n"
+            "Draw FILLED, shaded, recognizable ASCII art only using the density characters "
+            "\" .:-=+*#%@\" from light to dark. NO outline-only line art, NO stick limbs, "
+            "and NO simple circle, blob, or egg shape.\n"
+            "Use 36-48 characters per line and 20-28 lines (minimum 18 lines).\n"
+            "Show the subject's defining features: a dragon must have a side profile, "
+            "wings, a long tail, horns, and claws; a cat must have ears, whiskers, a "
+            "tail, and a sitting body.\n"
+            "Subject must be recognizable; 1 frame if static, multiple frames only if "
+            "animation adds meaning.",
         )
+        self.assertIn("FILLED", ascii_art.ASCII_SYSTEM_INSTRUCTION)
+        self.assertIn("dragon", ascii_art.ASCII_SYSTEM_INSTRUCTION.lower())
+        self.assertIn("whiskers", ascii_art.ASCII_SYSTEM_INSTRUCTION.lower())
 
     def test_validation_enforces_limits_ascii_and_rejects_code(self):
         valid, art, _ = ascii_art.parse_ascii_art(self.payload(), subject="cat")
         self.assertTrue(valid)
         self.assertEqual(art.title, "cat")
         self.assertEqual(art.fps, 2.0)
+        dense = self.dense_frame()
+        too_few_lines = "\n".join(dense.split("\n")[:17])
+        too_narrow = "\n".join([(" .:-=+*#%@" * 3 + ".....")] * 20)
+        sparse = "\n".join([(" .:-=+*#%@" * 4)] + ["  #"] * 19)
+        outline_heavy = "\n".join(["/\\|-_" * 8] * 20)
         invalid_cases = [
             "not json",
             "```json\n" + self.payload() + "\n```",
             self.payload(frames=["x" * 49]),
             self.payload(frames=["\n".join(["x"] * 29)]),
+            self.payload(frames=[too_few_lines]),
+            self.payload(frames=[too_narrow]),
+            self.payload(frames=[sparse]),
+            self.payload(frames=[outline_heavy]),
             self.payload(frames=["x"] * 9),
             self.payload(frames=["caf\u00e9"]),
             self.payload(frames=["a\tb"]),
@@ -385,7 +462,7 @@ class AsciiArtPipelineTests(ArtTestCase):
         cache_file = ascii_art.cache_path("a cat")
         self.assertTrue(cache_file.is_file())
         instance.hud.show_content_ascii_frames.assert_called_once_with(
-            "cat", [" /\\_/\\\n( o.o )\n > ^ <"], 2.0
+            "cat", [self.dense_frame()], 2.0
         )
 
         # Second request must hit cache without touching Gemini.
@@ -398,7 +475,7 @@ class AsciiArtPipelineTests(ArtTestCase):
         thread_cls.assert_not_called()
         second.chat.generate_art.assert_not_called()
         second.hud.show_content_ascii_frames.assert_called_once_with(
-            "cat", [" /\\_/\\\n( o.o )\n > ^ <"], 2.0
+            "cat", [self.dense_frame()], 2.0
         )
 
     def test_retry_once_with_error_feedback_then_succeeds(self):
@@ -410,6 +487,28 @@ class AsciiArtPipelineTests(ArtTestCase):
         second_prompt = instance.chat.generate_art.call_args_list[1].args[0]
         self.assertIn("rejected", second_prompt.lower())
         self.assertIn("invalid JSON", second_prompt)
+
+    def test_quality_rejections_retry_with_exact_feedback(self):
+        instance = self.make_assistant()
+        outline = "\n".join(["/\\|-_" * 8] * 20)
+        sparse = "\n".join([(" .:-=+*#%@" * 4)] + ["  #"] * 19)
+        instance.chat.generate_art.side_effect = [
+            self.payload(frames=[outline]),
+            self.payload(frames=[sparse]),
+        ]
+        with self.assertRaises(ascii_art.AsciiArtError) as ctx:
+            instance._generate_ascii_sync("a dragon")
+        self.assertEqual(instance.chat.generate_art.call_count, 2)
+        self.assertIn("too sparse", str(ctx.exception))
+        self.assertIn("15%", str(ctx.exception))
+        second_prompt = instance.chat.generate_art.call_args_list[1].args[0]
+        self.assertIn("outline-only", second_prompt)
+        self.assertIn("60%", second_prompt)
+
+        instance2 = self.make_assistant()
+        instance2.chat.generate_art.return_value = self.payload()
+        _, source = instance2._generate_ascii_sync("a dragon")
+        self.assertEqual(source, "gemini_generated")
 
     def test_two_invalid_attempts_fail_gracefully_with_spoken_notice(self):
         instance = self.make_assistant()

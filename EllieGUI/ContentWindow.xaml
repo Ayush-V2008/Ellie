@@ -53,6 +53,8 @@
                HorizontalAlignment="Center" VerticalAlignment="Center"/>
         <local:ParticleFaceControl x:Name="ParticleFace" Visibility="Collapsed"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <local:ProceduralSceneControl x:Name="SceneView" Visibility="Collapsed"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Grid>
     </Grid>
   </Border>

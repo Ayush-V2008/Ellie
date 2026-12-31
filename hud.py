@@ -317,6 +317,9 @@ class HUD:
     def show_content_face(self) -> None:
         self._queue.put(("content_face", "", ""))
 
+    def show_content_scene(self, scene: str = "bouquet") -> None:
+        self._queue.put(("content_scene", str(scene or "bouquet"), ""))
+
     def hide_content_face(self) -> None:
         self._queue.put(("content_face_hide", "", ""))
 
@@ -453,6 +456,8 @@ class HUD:
                     self._send_renderer({"type": "content_image", "path": value})
                 elif kind == "content_face":
                     self._send_renderer({"type": "content_face"})
+                elif kind == "content_scene":
+                    self._send_renderer({"type": "content_scene", "scene": value})
                 elif kind == "content_face_hide":
                     self._send_renderer({"type": "content_face_hide"})
                 elif kind == "content_hide":

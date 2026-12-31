@@ -15,7 +15,11 @@ var tests = new (string Name, Action Run)[]
     ("keeps content off the orb when chat is bottom-anchored", BottomChatAvoidsOrb),
     ("returns content to the configured orb side when chat closes", ClosedChatUsesOrbSide),
     ("keeps content inside a small work area", SmallWorkAreaStaysInside),
-    ("fallback never overlaps chat or orb when the top edge is tight", TightTopEdgeNeverOverlaps)
+    ("clamps content height inside short work areas above taskbar", ShortWorkAreaClampsHeight),
+    ("fallback never overlaps chat or orb when the top edge is tight", TightTopEdgeNeverOverlaps),
+    ("procedural bouquet timeline and point budget are valid", BouquetTimelineAndBudget),
+    ("procedural bouquet animates through every phase within panel bounds", BouquetPhasesAndBounds),
+    ("procedural scene registry resolves reusable scene names", ProceduralSceneRegistryTests)
 };
 
 foreach (var (name, run) in tests)
@@ -301,6 +305,34 @@ static void SmallWorkAreaStaysInside()
     }
 }
 
+static void ShortWorkAreaClampsHeight()
+{
+    // Work areas shorter than the natural 420px panel (or even shorter than
+    // the 260px minimum) must still contain the content entirely, never
+    // extending behind the taskbar or off the screen.
+    foreach (var height in new[] { 180.0, 240.0, 300.0, 360.0 })
+    {
+        var work = new Rect(0, 40, 1200, height);
+        var orb = new Rect(720, 40 + height - 120, 92, 92);
+        foreach (var side in new[]
+                 {
+                     PopupPanelSide.Left, PopupPanelSide.Right,
+                     PopupPanelSide.Top, PopupPanelSide.Bottom
+                 })
+        {
+            var closed = ContentLayout.Place(work, orb.Left, orb.Top, side, Rect.Empty, 340, 420);
+            AssertInside(closed.Bounds, work, $"{side} short work={height} closed");
+            Assert(closed.Bounds.Bottom <= work.Bottom + 0.01,
+                $"{side} short work={height}: panel crosses taskbar at {closed.Bounds}");
+            var chat = new Rect(700, 40 + height - 90, 300, 40);
+            var open = ContentLayout.Place(work, orb.Left, orb.Top, side, chat, 340, 420);
+            AssertInside(open.Bounds, work, $"{side} short work={height} chat");
+            Assert(open.Bounds.Bottom <= work.Bottom + 0.01,
+                $"{side} short work={height}: chat panel crosses taskbar at {open.Bounds}");
+        }
+    }
+}
+
 static void TightTopEdgeNeverOverlaps()
 {
     // Chat very near the top: only a sliver of room above. The fallback must
@@ -317,6 +349,88 @@ static void TightTopEdgeNeverOverlaps()
         Assert(placement.OrbAvoided && !placement.Bounds.IntersectsWith(orb),
             $"chatTop={chatTop}: overlap orb at {placement.Bounds}");
     }
+}
+
+static void BouquetTimelineAndBudget()
+{
+    var scene = new BouquetScene();
+    Assert(scene.Name == "bouquet", "scene name");
+    Assert(scene.Timeline.Phases.Count == 6, "expected six bouquet phases");
+    string[] names = { "stems", "leaves", "buds", "bloom", "gather", "petals" };
+    foreach (var name in names)
+        Assert(scene.Timeline.Find(name) is not null, $"missing phase {name}");
+    Assert(scene.Duration is >= 8.0 and <= 12.0, $"duration out of range: {scene.Duration}");
+    Assert(scene.PointCount is >= 25000 and <= 40000,
+        $"point budget out of range: {scene.PointCount}");
+    Assert(scene.Timeline.Eased("bloom", 0) == 0, "bloom should start closed");
+    Assert(scene.Timeline.Eased("bloom", scene.Duration) >= 0.999, "bloom should finish open");
+    Assert(scene.Timeline.Eased("stems", scene.Duration) >= 0.999, "stems should finish grown");
+    Assert(scene.Timeline.Eased("gather", scene.Duration) >= 0.999, "gather should finish");
+
+    var buffer = new ScenePointBuffer();
+    scene.Update(12.0, buffer);
+    Assert(buffer.Count is >= 25000 and <= 40000,
+        $"active points out of range: {buffer.Count} (total {scene.PointCount})");
+    for (var i = 0; i < buffer.Count; i++)
+    {
+        ref var p = ref buffer.Points[i];
+        Assert(float.IsFinite(p.X) && float.IsFinite(p.Y), $"non-finite point {i}");
+        Assert(p.X >= -0.01f && p.X <= 1.01f && p.Y >= -0.01f && p.Y <= 1.01f,
+            $"point {i} out of panel: {p.X},{p.Y}");
+        Assert(p.R is >= 0 and <= 1 && p.G is >= 0 and <= 1 && p.B is >= 0 and <= 1,
+            $"point {i} color out of range");
+        Assert(p.A is > 0 and <= 1 && p.Size > 0, $"point {i} alpha/size invalid");
+        Assert(p.Glyph is '.' or ':' or '+' or '*', $"unexpected glyph {p.Glyph}");
+    }
+}
+
+static void BouquetPhasesAndBounds()
+{
+    var scene = new BouquetScene();
+    var a = new ScenePointBuffer();
+    var b = new ScenePointBuffer();
+    scene.Update(0.0, a);
+    Assert(a.Count == 0, "scene should start empty");
+    scene.Update(2.4, a);
+    var early = a.Count;
+    scene.Update(5.6, b);
+    var blooming = b.Count;
+    Assert(early > 3000 && early < blooming,
+        $"expected stems/leaves stage to grow into bloom ({early} -> {blooming})");
+    var counts = new List<int>();
+    for (var t = 0.0; t <= 13.0; t += 0.25)
+    {
+        scene.Update(t, a);
+        counts.Add(a.Count);
+        for (var i = 0; i < a.Count; i++)
+        {
+            ref var p = ref a.Points[i];
+            Assert(p.X >= -0.01f && p.X <= 1.01f && p.Y >= -0.01f && p.Y <= 1.01f,
+                $"t={t:0.00} point {i} out of panel: {p.X},{p.Y}");
+        }
+    }
+    Assert(counts[^1] >= 25000, $"final idle point count too low: {counts[^1]}");
+
+    // Same time produces deterministic geometry.
+    scene.Update(6.9, a);
+    scene.Update(6.9, b);
+    Assert(a.Count == b.Count, "deterministic count mismatch");
+    for (var i = 0; i < a.Count; i++)
+    {
+        Assert(Math.Abs(a.Points[i].X - b.Points[i].X) < 1e-5f
+               && Math.Abs(a.Points[i].Y - b.Points[i].Y) < 1e-5f,
+            $"non-deterministic point {i}");
+    }
+}
+
+static void ProceduralSceneRegistryTests()
+{
+    Assert(ProceduralSceneRegistry.IsKnown("bouquet"), "bouquet should be known");
+    Assert(ProceduralSceneRegistry.IsKnown(" Bouquet "), "scene names should trim/case-fold");
+    Assert(!ProceduralSceneRegistry.IsKnown("unknown"), "unknown scene accepted");
+    Assert(ProceduralSceneRegistry.Create("unknown") is null, "unknown scene created");
+    var scene = ProceduralSceneRegistry.Create("bouquet");
+    Assert(scene is BouquetScene && scene.Name == "bouquet", "bouquet scene not created");
 }
 
 static void AssertInside(Rect bounds, Rect work, string context)

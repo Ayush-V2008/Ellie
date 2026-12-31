@@ -36,7 +36,8 @@ public partial class ContentWindow : Window
         None,
         Text,
         Image,
-        Face
+        Face,
+        Scene
     }
 
     private readonly DispatcherTimer _autoCloseTimer;
@@ -222,6 +223,8 @@ public partial class ContentWindow : Window
         ContentImage.Visibility = Visibility.Collapsed;
         ContentText.Text = "";
         ContentText.Visibility = Visibility.Collapsed;
+        SceneView.SetPinned(false);
+        SceneView.CollapseImmediately();
         ParticleFace.SetPinned(false);
         ParticleFace.CollapseImmediately();
         ApplyFaceLayout();
@@ -241,11 +244,51 @@ public partial class ContentWindow : Window
         BeginParticleHide(null);
     }
 
+    public void ShowScene(string sceneName)
+    {
+        if (_isPinned)
+            return;
+        if (!ProceduralSceneRegistry.IsKnown(sceneName))
+            return;
+        StopAnimation();
+        _particleDismissTimer.Stop();
+        _afterParticleHidden = null;
+        ResetParticleForContentSwitch();
+        ContentImage.Source = null;
+        ContentImage.Visibility = Visibility.Collapsed;
+        ContentText.Text = "";
+        ContentText.Visibility = Visibility.Collapsed;
+        ApplySceneLayout();
+        SceneView.Visibility = Visibility.Visible;
+        _contentMode = ContentMode.Scene;
+        ShowWithoutActivation();
+        if (!SceneView.ShowScene(sceneName))
+        {
+            ClearContent();
+            return;
+        }
+        RestartAutoCloseTimer();
+        Shown?.Invoke();
+    }
+
+    public void HideScene()
+    {
+        if (_isPinned || _contentMode != ContentMode.Scene)
+            return;
+        StopAnimation();
+        BeginSceneHide(null);
+    }
+
     public void HideContent()
     {
         if (_contentMode == ContentMode.Face)
         {
             HideFace();
+            return;
+        }
+        if (_contentMode == ContentMode.Scene)
+        {
+            HideScene();
             return;
         }
         StopAnimation();
@@ -263,6 +306,11 @@ public partial class ContentWindow : Window
             BeginParticleHide(null);
             return;
         }
+        if (_contentMode == ContentMode.Scene)
+        {
+            BeginSceneHide(null);
+            return;
+        }
         ClearContent();
     }
 
@@ -277,6 +325,8 @@ public partial class ContentWindow : Window
         UpdatePinVisual();
         ParticleFace.SetPinned(false);
         ParticleFace.CollapseImmediately();
+        SceneView.SetPinned(false);
+        SceneView.CollapseImmediately();
         _contentMode = ContentMode.None;
         ContentText.Text = "";
         ContentText.Visibility = Visibility.Collapsed;
@@ -297,6 +347,7 @@ public partial class ContentWindow : Window
         // Pin changes freeze text/image animation; new content restarts it later.
         StopAnimation();
         ParticleFace.SetPinned(pinned);
+        SceneView.SetPinned(pinned);
         UpdatePinVisual();
         if (_isPinned)
         {
@@ -317,6 +368,8 @@ public partial class ContentWindow : Window
         _afterParticleHidden = null;
         ParticleFace.SetPinned(false);
         ParticleFace.CollapseImmediately();
+        SceneView.SetPinned(false);
+        SceneView.CollapseImmediately();
     }
 
     private void BeginParticleHide(Action? afterHidden)
@@ -325,6 +378,16 @@ public partial class ContentWindow : Window
             return;
         _afterParticleHidden = afterHidden;
         ParticleFace.HideFace();
+        _particleDismissTimer.Stop();
+        _particleDismissTimer.Start();
+    }
+
+    private void BeginSceneHide(Action? afterHidden)
+    {
+        if (_isPinned)
+            return;
+        _afterParticleHidden = afterHidden;
+        SceneView.HideScene();
         _particleDismissTimer.Stop();
         _particleDismissTimer.Start();
     }
@@ -338,7 +401,8 @@ public partial class ContentWindow : Window
             return;
         }
         ParticleFace.CollapseImmediately();
-        if (_contentMode == ContentMode.Face)
+        SceneView.CollapseImmediately();
+        if (_contentMode is ContentMode.Face or ContentMode.Scene)
             _contentMode = ContentMode.None;
         _autoCloseTimer.Stop();
         Hide();
@@ -437,6 +501,15 @@ public partial class ContentWindow : Window
         ParticleFace.Height = height;
     }
 
+    private void ApplySceneLayout()
+    {
+        const double aspect = 0.8;
+        var width = Math.Min(MaxContentWidth, MaxContentHeight * aspect);
+        var height = width / aspect;
+        SceneView.Width = width;
+        SceneView.Height = height;
+    }
+
     private void RestartAutoCloseTimer()
     {
         _autoCloseTimer.Stop();
@@ -455,6 +528,11 @@ public partial class ContentWindow : Window
         if (_contentMode == ContentMode.Face)
         {
             BeginParticleHide(() => AutoClosed?.Invoke());
+            return;
+        }
+        if (_contentMode == ContentMode.Scene)
+        {
+            BeginSceneHide(() => AutoClosed?.Invoke());
             return;
         }
         ClearContent();

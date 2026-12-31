@@ -8,7 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\EllieGUI\ChatHistory.cs" Link="ChatHistory.cs"/>
+    <Compile Include="..\EllieGUI\BouquetScene.cs" Link="BouquetScene.cs"/>
     <Compile Include="..\EllieGUI\ContentLayout.cs" Link="ContentLayout.cs"/>
+    <Compile Include="..\EllieGUI\ProceduralScene.cs" Link="ProceduralScene.cs"/>
+    <Compile Include="..\EllieGUI\ProceduralSceneControl.cs" Link="ProceduralSceneControl.cs"/>
     <Compile Include="..\EllieGUI\ControlState.cs" Link="ControlState.cs"/>
     <Compile Include="..\EllieGUI\PopupPanelSide.cs" Link="PopupPanelSide.cs"/>
     <Compile Include="..\EllieGUI\WindowSettingsStore.cs" Link="WindowSettingsStore.cs"/>

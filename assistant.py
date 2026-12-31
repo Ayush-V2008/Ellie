@@ -142,6 +142,13 @@ _FACE_SHOW_RE = re.compile(
     r"|(?:show|display)\s+face)\b.*",
     re.IGNORECASE,
 )
+_BOUQUET_RE = re.compile(
+    r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:make|draw|show|create|grow|give)\s+"
+    r"(?:(?:me|us)\s+)?(?:a\s+|the\s+|some\s+)?bouquet(?:\s+of\s+flowers)?[.!?]*",
+    re.IGNORECASE,
+)
 _DRAW_RE = re.compile(
     r"(?:(?:hey\s+)?ellie[,\s]+)?(?:please\s+)?"
     r"(?:(?:can|could|would|will)\s+you\s+)?"
@@ -895,6 +902,23 @@ class EllieAssistant:
         )
         return "There, drew you a fresh one. Don't stare too long.", True
 
+    def _local_show_bouquet(self) -> tuple[str, bool]:
+        if getattr(self, "_art_pinned", False):
+            return "Your picture is pinned, so I left it up.", True
+        self._invalidate_art_draw()
+        self._art_visible = True
+        self._art_face_visible = False
+        mood_art.set_current_art(
+            "playful",
+            "[Procedural bouquet scene]",
+            visible=True,
+            generated=False,
+            saveable=False,
+        )
+        log.info("SCENE_SHOW name=bouquet source=procedural")
+        self.hud.show_content_scene("bouquet")
+        return "Here's a bouquet, growing just for you.", True
+
     # ---------------------------------------------------------- ASCII art (Gemini)
     @staticmethod
     def _extract_ascii_subject(text: str) -> str | None:
@@ -996,8 +1020,8 @@ class EllieAssistant:
                     lambda p=prompt: chat.generate_art(
                         p,
                         system_instruction=ascii_art.ASCII_SYSTEM_INSTRUCTION,
-                        max_output_tokens=1400,
-                        temperature=0.8,
+                        max_output_tokens=4096,
+                        temperature=0.6,
                     ),
                     remaining,
                 )
@@ -1308,6 +1332,9 @@ class EllieAssistant:
             return reply
         if _FACE_SHOW_RE.fullmatch(flat):
             reply, _ = self._local_show_face()
+            return reply
+        if _BOUQUET_RE.fullmatch(flat):
+            reply, _ = self._local_show_bouquet()
             return reply
         ascii_subject = self._extract_ascii_subject(text)
         if ascii_subject is not None:

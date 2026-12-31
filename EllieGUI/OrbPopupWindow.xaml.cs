@@ -295,6 +295,10 @@ public partial class OrbPopupWindow : Window
                 UpdateContentWindowAnchor();
                 _contentWindow.ShowFace();
                 break;
+            case "content_scene":
+                UpdateContentWindowAnchor();
+                _contentWindow.ShowScene(ReadString(root, "scene"));
+                break;
             case "content_face_hide":
                 _contentWindow.HideFace();
                 break;

@@ -38,7 +38,13 @@ public static class ContentLayout
         var workRight = workArea.Right - WorkAreaEdgeMargin;
         var workBottom = workArea.Bottom - WorkAreaEdgeMargin;
         var width = Clamp(desiredWidth, MinWidth, MaxWidth);
-        var naturalHeight = Clamp(desiredHeight, MinHeight, MaxHeight);
+        // The panel must never extend past the usable work area (for example
+        // behind the taskbar), even when the natural content is taller than the
+        // available space. Clamp height to the work area before placing it.
+        var workHeight = Math.Max(1, workBottom - workTop);
+        var maxAllowedHeight = Math.Min(MaxHeight, workHeight);
+        var minAllowedHeight = Math.Min(MinHeight, maxAllowedHeight);
+        var naturalHeight = Math.Clamp(desiredHeight, minAllowedHeight, maxAllowedHeight);
         var orb = new Rect(orbLeft, orbTop, OrbWindowSize, OrbWindowSize);
         var chatOpen = chatBounds.Width > 1 && chatBounds.Height > 1;
 

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Build particle points for Ellie's particle-face portrait.
 
-Reads assets/ellie_face.png (or --input), resizes to width 200 while keeping
-aspect ratio, converts to grayscale (inverting automatically for light
-backgrounds so the subject is bright on a dark panel), applies gamma
-``b = b ** 1.8`` to each candidate pixel, and samples up to 18000 points with
-brightness-weighted sampling. Pixels in the neighbourhood of an edge get a 2x
-sampling weight so facial features stay crisp. Writes normalized [{x, y, b}]
-JSON.
+Reads assets/ellie_face.png (or --input), crops to the top 70% so the face
+fills the portrait instead of shoulders/lower hair, resizes to width 200 while
+keeping aspect ratio, and converts to grayscale (inverting automatically for
+light backgrounds so the subject is bright on a dark panel).
+
+Gamma ``b = b ** 1.8`` is followed by region tone mapping: the central face
+ellipse gets a +0.25 mid-tone lift (b 0.25-0.6) and x3 sampling weight, while
+outer hair highlights above b 0.8 are compressed to 0.55-0.75 and weighted x0.5.
+Edge-neighbourhood pixels keep a 2x boost so eyes, nose, mouth, and hair edges
+stay crisp. Sampling is brightness-weighted without replacement, up to 18000
+points, written as normalized [{x, y, b}] JSON.
 """
 
 from __future__ import annotations
@@ -28,6 +32,44 @@ DEFAULT_SEED = 1337
 DEFAULT_GAMMA = 1.8
 DEFAULT_EDGE_BOOST = 2.0
 DEFAULT_EDGE_THRESHOLD = 150
+
+# Face framing: keep only the top 70% of the portrait so shoulders and the
+# lower hair mass are removed, then favor the central face ellipse.
+FACE_CROP_TOP_FRACTION = 0.70
+FACE_ELLIPSE_CENTER_X = 0.50
+FACE_ELLIPSE_CENTER_Y = 0.65
+FACE_ELLIPSE_RADIUS_X = 0.30
+FACE_ELLIPSE_RADIUS_Y = 0.34
+FACE_WEIGHT = 3.0
+HAIR_WEIGHT = 0.5
+HAIR_HIGHLIGHT_START = 0.80
+HAIR_HIGHLIGHT_MIN = 0.55
+HAIR_HIGHLIGHT_MAX = 0.75
+FACE_MIDTONE_MIN = 0.25
+FACE_MIDTONE_MAX = 0.60
+FACE_MIDTONE_LIFT = 0.25
+
+
+def _in_face_ellipse(x: int, y: int, width: int, height: int) -> bool:
+    nx = x / max(1, width - 1)
+    ny = y / max(1, height - 1)
+    dx = (nx - FACE_ELLIPSE_CENTER_X) / FACE_ELLIPSE_RADIUS_X
+    dy = (ny - FACE_ELLIPSE_CENTER_Y) / FACE_ELLIPSE_RADIUS_Y
+    return dx * dx + dy * dy <= 1.0
+
+
+def _tone_map_brightness(b: float, *, in_face: bool) -> float:
+    """Keep the face brightest: dim hair highlights and lift face midtones."""
+    if in_face:
+        if FACE_MIDTONE_MIN <= b <= FACE_MIDTONE_MAX:
+            return min(1.0, b + FACE_MIDTONE_LIFT)
+        return b
+    if b > HAIR_HIGHLIGHT_START:
+        # Compress b > 0.8 into the 0.55-0.75 range so white hair frames the
+        # face instead of overpowering it.
+        t = min(1.0, (b - HAIR_HIGHLIGHT_START) / (1.0 - HAIR_HIGHLIGHT_START))
+        return HAIR_HIGHLIGHT_MIN + t * (HAIR_HIGHLIGHT_MAX - HAIR_HIGHLIGHT_MIN)
+    return b
 
 
 def _edge_mask(pixels, width: int, height: int, threshold: int) -> list[list[bool]]:
@@ -87,6 +129,10 @@ def build_points(
 
     image = Image.open(input_path).convert("L")
     original_size = image.size
+    # Crop tighter to the face: keep only the top 70% so shoulders and the
+    # lower hair mass do not dominate the particle portrait.
+    crop_height = max(1, round(image.height * FACE_CROP_TOP_FRACTION))
+    image = image.crop((0, 0, image.width, crop_height))
     if width > 0 and image.width != width:
         height = max(1, round(image.height * width / image.width))
         image = image.resize((width, height), Image.Resampling.LANCZOS)
@@ -108,9 +154,11 @@ def build_points(
     pixels = image.load()
     edge_mask = _edge_mask(pixels, pixel_width, pixel_height, edge_threshold)
 
-    # Candidates: every pixel brighter than the threshold. Brightness-weighted
-    # sampling (Efraimidis-Spirakis keys) replaces plain uniform sampling.
-    candidates: list[tuple[float, float, float, int]] = []
+    # Candidates: every pixel brighter than the threshold. Sampling weights
+    # favor the face ellipse (x3) over outer hair (x0.5); brightness weighting
+    # (Efraimidis-Spirakis keys without replacement) and the x2 edge boost keep
+    # eyes, nose, mouth, and hair edges crisp.
+    candidates: list[tuple[float, int, int, float, bool]] = []
     rng = random.Random(seed)
     edge_candidates = 0
     for y in range(pixel_height):
@@ -118,16 +166,18 @@ def build_points(
             raw = int(pixels[x, y])
             if raw <= threshold:
                 continue
-            b = (raw / 255.0) ** gamma
-            weight = max(b, 1e-6)
-            is_edge = edge_mask[y][x]
-            if is_edge:
+            in_face = _in_face_ellipse(x, y, pixel_width, pixel_height)
+            b = _tone_map_brightness(
+                (raw / 255.0) ** gamma, in_face=in_face
+            )
+            weight = max(b, 1e-6) * (FACE_WEIGHT if in_face else HAIR_WEIGHT)
+            if edge_mask[y][x]:
                 weight *= edge_boost
                 edge_candidates += 1
             # Efraimidis-Spirakis weighted sampling without replacement:
             # larger key = more likely to be kept.
             key = rng.random() ** (1.0 / weight)
-            candidates.append((key, x, y, raw))
+            candidates.append((key, x, y, b, in_face))
 
     total_bright = len(candidates)
     if total_bright > max_points:
@@ -142,10 +192,14 @@ def build_points(
         {
             "x": round(x / max_x, 5),
             "y": round(y / max_y, 5),
-            "b": round((raw / 255.0) ** gamma, 4),
+            "b": round(b, 4),
         }
-        for _key, x, y, raw in chosen
+        for _key, x, y, b, _in_face in chosen
     ]
+    face_points = sum(1 for _key, _x, _y, _b, in_face in chosen if in_face)
+    hair_points = len(points) - face_points
+    face_percent = (100.0 * face_points / len(points)) if points else 0.0
+    hair_percent = (100.0 * hair_points / len(points)) if points else 0.0
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
@@ -161,6 +215,10 @@ def build_points(
         "bright_pixels": total_bright,
         "edge_candidates": edge_candidates,
         "points": len(points),
+        "face_points": face_points,
+        "hair_points": hair_points,
+        "face_percent": round(face_percent, 2),
+        "hair_percent": round(hair_percent, 2),
         "gamma": gamma,
     }
 
@@ -211,9 +269,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "Wrote {points} points from {bright_pixels} bright pixels "
         "({edge_candidates} edge-neighbourhood, gamma={gamma}) "
-        "(resized {processed_size}, inverted={inverted}) to {output}".format(
-            **summary
-        )
+        "(resized {processed_size}, inverted={inverted}) to {output}\n"
+        "Face ellipse: {face_points} points ({face_percent}%) | "
+        "hair/outer: {hair_points} points ({hair_percent}%)".format(**summary)
     )
     return 0
 

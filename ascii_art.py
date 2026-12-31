@@ -23,17 +23,32 @@ ASCII_SYSTEM_INSTRUCTION = (
     "Reply ONLY with JSON, no markdown, no code. Format:\n"
     '{"title":"...","frames":["line1\\nline2\\n..."],"fps":2}\n'
     "Rules: max 48 chars wide, max 28 lines per frame, max 8 frames,\n"
-    "only printable ASCII characters, no tabs, subject must be recognizable,\n"
-    "1 frame if static, multiple frames only if animation adds meaning."
+    "only printable ASCII characters, no tabs.\n"
+    "For static art use exactly ONE frame: frames is an array with ONE string "
+    "containing all lines separated by \\n escapes, never one string per line.\n"
+    "Draw FILLED, shaded, recognizable ASCII art only using the density characters "
+    "\" .:-=+*#%@\" from light to dark. NO outline-only line art, NO stick limbs, "
+    "and NO simple circle, blob, or egg shape.\n"
+    "Use 36-48 characters per line and 20-28 lines (minimum 18 lines).\n"
+    "Show the subject's defining features: a dragon must have a side profile, "
+    "wings, a long tail, horns, and claws; a cat must have ears, whiskers, a "
+    "tail, and a sitting body.\n"
+    "Subject must be recognizable; 1 frame if static, multiple frames only if "
+    "animation adds meaning."
 )
 
 MAX_WIDTH = 48
+MIN_WIDTH = 36
 MAX_LINES = 28
+MIN_LINES = 18
 MAX_FRAMES = 8
 MIN_FPS = 0.5
 MAX_FPS = 12.0
 DEFAULT_FPS = 2.0
 MAX_TITLE_CHARS = 80
+MIN_NON_SPACE_DENSITY = 0.15
+MAX_OUTLINE_RATIO = 0.60
+_OUTLINE_CHARS = frozenset("/\\|-_")
 
 ASCII_CACHE_DIR = Path(config.BASE_DIR) / "assets" / "ascii_cache"
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -87,6 +102,18 @@ def build_prompt(subject: str, *, error: str | None = None) -> str:
         f"Subject: {subject}\n"
         "Create a recognizable printable-ASCII drawing of this subject and "
         "return it in the required JSON format.\n"
+        "Art quality rules:\n"
+        "- FILLED, shaded ASCII art only using the density characters "
+        "\" .:-=+*#%@\" from light to dark.\n"
+        "- NO outline-only line art, NO stick limbs, and NO simple circle/blob/egg; "
+        "build solid bodies and volumes.\n"
+        "- Use 36-48 characters per line and 20-28 lines (minimum 18 lines).\n"
+        "- Show the subject's defining features: a dragon must have a side profile, "
+        "wings, a long tail, horns, and claws; a cat must have ears, whiskers, a "
+        "tail, and a sitting body.\n"
+        "- Draw one static scene in exactly ONE frame: the frames array must have "
+        "a single string containing all lines joined by \\n escapes, not one string "
+        "per line.\n"
         "JSON escaping rules (important):\n"
         "- Return one JSON object only, with no markdown fences, comments, or extra text.\n"
         "- Put each frame in a JSON string; write newlines as the two characters \\n, "
@@ -139,7 +166,10 @@ def validate_ascii_art(data: Any, *, subject: str = "") -> tuple[bool, AsciiArt 
     if not isinstance(frames, list) or not frames:
         return False, None, "frames must be a non-empty array"
     if len(frames) > MAX_FRAMES:
-        return False, None, f"too many frames ({len(frames)} > {MAX_FRAMES})"
+        return False, None, (
+            f"too many frames ({len(frames)} > {MAX_FRAMES}); static art must be "
+            "ONE frame string with all lines separated by \\n, not one string per line"
+        )
 
     fps = data.get("fps", DEFAULT_FPS)
     if isinstance(fps, bool) or not isinstance(fps, (int, float)):
@@ -162,6 +192,7 @@ def validate_ascii_art(data: Any, *, subject: str = "") -> tuple[bool, AsciiArt 
         lines = normalized.split("\n")
         if len(lines) > MAX_LINES:
             return False, None, f"frame {index} has too many lines ({len(lines)} > {MAX_LINES})"
+        frame_width = max(len(line) for line in lines)
         for line_number, line in enumerate(lines, start=1):
             if len(line) > MAX_WIDTH:
                 return False, None, (
@@ -177,6 +208,35 @@ def validate_ascii_art(data: Any, *, subject: str = "") -> tuple[bool, AsciiArt 
         # Reject code spread across lines inside one frame too.
         if _CODE_LIKE_RE.search(normalized):
             return False, None, f"frame {index} contains code-like content"
+        if len(lines) < MIN_LINES:
+            return False, None, (
+                f"frame {index} has too few lines ({len(lines)} < {MIN_LINES}); "
+                "draw a larger, filled subject with 20-28 lines"
+            )
+        if frame_width < MIN_WIDTH:
+            return False, None, (
+                f"frame {index} is too narrow ({frame_width} < {MIN_WIDTH} chars); "
+                "use 36-48 characters wide"
+            )
+        non_space = sum(1 for char in normalized if not char.isspace())
+        frame_area = max(1, frame_width * len(lines))
+        density = non_space / frame_area
+        if density < MIN_NON_SPACE_DENSITY:
+            return False, None, (
+                f"frame {index} is too sparse: non-space density {density:.0%} "
+                f"is below {MIN_NON_SPACE_DENSITY:.0%} of frame area; use filled "
+                "shading with density characters"
+            )
+        outline_chars = sum(
+            1 for char in normalized if not char.isspace() and char in _OUTLINE_CHARS
+        )
+        outline_ratio = outline_chars / max(1, non_space)
+        if outline_ratio > MAX_OUTLINE_RATIO:
+            return False, None, (
+                f"frame {index} looks like outline-only line art: "
+                f"{outline_ratio:.0%} of non-space characters are / \\ | - _ "
+                f"(maximum {MAX_OUTLINE_RATIO:.0%}); use filled shading instead"
+            )
         cleaned_frames.append(normalized)
 
     art = AsciiArt(
