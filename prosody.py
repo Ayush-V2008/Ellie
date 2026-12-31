@@ -230,6 +230,9 @@ class ProsodyTTSPlayer(TTSPlayer):
         return lock
 
     def _uses_prosody(self) -> bool:
+        should_use_xtts = getattr(self, "_should_use_xtts", None)
+        if callable(should_use_xtts):
+            return bool(should_use_xtts())
         if not getattr(self, "_xtts_enabled", False):
             return False
         selector = getattr(self, "_xtts_selected", None)

@@ -166,6 +166,7 @@ _SURPRISE_ART_RE = re.compile(
     r"(?:(?:hey|hi|ok|okay)?\s*ellie[,\s]+)?(?:please\s+)?"
     r"(?:(?:can|could|would|will)\s+you\s+)?"
     r"(?:surprise\s+me|"
+    r"(?:draw|sketch|doodle)\s+(?:(?:me|us)\s+)?(?:something|anything)|"
     r"(?:make|create|show|give)\s+(?:(?:me|us)\s+)?(?:something|anything)"
     r"(?:\s+(?:nice|cool|pretty|fun|special))?|"
     r"(?:make|create)\s+(?:(?:me|us)\s+)?(?:some\s+|a\s+(?:piece\s+of\s+)?)?art|"
@@ -181,6 +182,11 @@ _FEELING_RE = re.compile(
 )
 _MOOD_NUMBERS_RE = re.compile(
     r"\b(?:numbers?|values?|scores?|percent(?:age)?|scale|0\s*(?:to|-|\u2013)\s*1)\b",
+    re.IGNORECASE,
+)
+_MOOD_NUMBERS_FOLLOWUP_RE = re.compile(
+    r"(?:in\s+)?(?:numbers?|values?|scores?|percent(?:age)?|scale)"
+    r"(?:\s+please)?[.!?]*",
     re.IGNORECASE,
 )
 _DRAW_RE = re.compile(
@@ -361,6 +367,7 @@ class EllieAssistant:
         self._art_face_visible = False
         self._art_draw_lock = threading.Lock()
         self._art_draw_seq = 0
+        self._last_local_feeling_question = False
         self._mood_engine = mood_engine.MoodEngine()
         self._art_rng = random.Random()
 
@@ -1468,8 +1475,15 @@ class EllieAssistant:
             reply, _ = self._local_show_face()
             return reply
         if _FEELING_RE.fullmatch(flat):
+            self._last_local_feeling_question = True
             reply, _ = self._local_feeling(text)
             return reply
+        if _MOOD_NUMBERS_FOLLOWUP_RE.fullmatch(flat):
+            had_feeling_question = getattr(self, "_last_local_feeling_question", False)
+            self._last_local_feeling_question = False
+            if had_feeling_question:
+                reply, _ = self._local_feeling(text)
+                return reply
         if _SURPRISE_ART_RE.fullmatch(flat):
             reply, _ = self._local_surprise_art()
             return reply
@@ -2040,7 +2054,9 @@ class EllieAssistant:
             current=current,
             locked=bool(self.tts.voice_locked),
         )
-        if requested == current:
+        if requested == current and (
+            requested != "xtts" or self.tts.xtts_state == "ready"
+        ):
             reply = "Already on Edge." if requested == "edge" else "I'm already in my real voice."
             self.hud.set_reply(reply)
             print(f"Ellie (voice): {reply}")
@@ -2179,6 +2195,8 @@ class EllieAssistant:
                 return
             text = remainder
 
+        if not _MOOD_NUMBERS_FOLLOWUP_RE.fullmatch(text.lower().strip()):
+            self._last_local_feeling_question = False
         popup_debug.set_context(last_transcript=text)
         popup_debug.event("TRANSCRIPT", gen=gen, text=text)
         print(f"You: {text}")

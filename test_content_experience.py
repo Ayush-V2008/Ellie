@@ -190,6 +190,41 @@ class LocalContentCommandTests(ArtTestCase):
         self.assertFalse(snapshot["saveable"])
         self.assertIsNone(instance._maybe_handle_local_content_intent("tell me a joke"))
 
+    def test_draw_me_something_uses_the_mood_scene_registry(self):
+        instance = self.make_assistant()
+        instance._recent_user_lines = Mock(return_value=[])
+        with (
+            patch.object(assistant.art_registry, "choose_scene", return_value="galaxy") as choose,
+            patch.object(assistant.art_registry, "params_for", return_value={}),
+            patch.object(assistant.art_registry, "line_for", return_value="Here's a galaxy."),
+            self.assertLogs("assistant", level="INFO") as logs,
+        ):
+            reply = instance._maybe_handle_local_content_intent("draw me something")
+
+        self.assertEqual(reply, "Here's a galaxy.")
+        choose.assert_called_once()
+        instance.hud.show_content_scene.assert_called_once_with("galaxy")
+        self.assertTrue(any("SCENE_PICK" in line and "scene=galaxy" in line for line in logs.output))
+
+    def test_mood_numbers_followup_uses_local_feeling_reply(self):
+        instance = self.make_assistant()
+        instance._mood_engine = Mock()
+        instance._mood_engine.feeling_sentence.return_value = (
+            "I'm feeling happy. Numbers: valence 0.50."
+        )
+
+        instance._maybe_handle_local_content_intent("how are you feeling")
+        instance._mood_engine.feeling_sentence.reset_mock()
+        reply = instance._maybe_handle_local_content_intent("in numbers")
+
+        self.assertIn("Numbers:", reply)
+        instance._mood_engine.feeling_sentence.assert_called_once_with(include_numbers=True)
+
+    def test_mood_numbers_without_a_feeling_question_is_not_contextual(self):
+        instance = self.make_assistant()
+        instance._recent_user_lines = Mock(return_value=["tell me a joke"])
+        self.assertIsNone(instance._maybe_handle_local_content_intent("in numbers"))
+
     def test_worker_shows_generated_art_static_and_pin_saves_collection(self):
         instance = self.make_assistant()
         with patch.object(assistant.threading, "Thread") as thread_cls:

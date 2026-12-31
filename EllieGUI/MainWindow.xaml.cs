@@ -606,14 +606,17 @@ public partial class MainWindow : Window
             _backendProcess.Dispose();
             _backendProcess = null;
         }
-        _backendProcess = Process.Start(new ProcessStartInfo
+        var startInfo = new ProcessStartInfo
         {
             FileName = pythonw,
             Arguments = "\"ellie.py\"",
             WorkingDirectory = _repositoryRoot,
             UseShellExecute = false,
             CreateNoWindow = true
-        }) ?? throw new InvalidOperationException("Windows did not start ellie.py.");
+        };
+        startInfo.Environment["ELLIE_XTTS_ROOT"] = _repositoryRoot;
+        _backendProcess = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Windows did not start ellie.py.");
         _backendPid = _backendProcess.Id;
     }
 

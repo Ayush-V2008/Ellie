@@ -64,10 +64,10 @@ class ControlSwitchTests(PCControlBase):
     def test_typed_switch_records_source(self):
         result = self.handler.handle("pc control on", source="typed")
         self.assertEqual(result.action, "control_on")
-        self.assertEqual(control_state.get_state()["changed_by"], "typed")
+        self.assertEqual(control_state.get_state()["changed_by"], "ui")
         result = self.handler.handle("stop control", source="typed")
         self.assertEqual(result.action, "control_off")
-        self.assertEqual(control_state.get_state()["changed_by"], "typed")
+        self.assertEqual(control_state.get_state()["changed_by"], "ui")
 
     def test_switch_works_even_when_off_and_cancels_pending_danger(self):
         control_state.set_enabled(True, "test")
@@ -239,11 +239,11 @@ class StartupAndScreenPeekTests(PCControlBase):
         self.assertTrue(control_state.is_enabled())
         state = control_state.reset_on_startup()
         self.assertFalse(state["enabled"])
-        self.assertEqual(state["changed_by"], "startup")
+        self.assertEqual(state["changed_by"], "ui")
         self.assertFalse(control_state.is_enabled())
         disk = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.assertEqual(disk["enabled"], False)
-        self.assertEqual(disk["changed_by"], "startup")
+        self.assertEqual(disk["changed_by"], "ui")
 
     def test_assistant_startup_calls_reset(self):
         instance = object.__new__(assistant.EllieAssistant)

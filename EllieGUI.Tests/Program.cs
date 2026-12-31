@@ -10,6 +10,7 @@ var tests = new (string Name, Action Run)[]
     ("filters by message text, role, and source", FiltersEntries),
     ("reads only complete appended lines", ReadsAppendedLines),
     ("writes UI toggle state and reflects voice changes", ReadsExternalControlChanges),
+    ("repairs invalid PC Control metadata without enabling control", RepairsInvalidControlMetadata),
     ("shows the orb indicator only while enabled", ShowsIndicatorOnlyWhenEnabled),
     ("persists panel position and size", PersistsWindowBounds),
     ("stacks content above chat on all four sides", StacksContentAboveChatAllSides),
@@ -151,6 +152,27 @@ static void ReadsExternalControlChanges()
         var external = store.Read();
         Assert(!external.Enabled && external.ChangedBy == "voice",
             "external voice change was not reflected");
+    }
+    finally
+    {
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
+static void RepairsInvalidControlMetadata()
+{
+    var directory = CreateTestDirectory();
+    try
+    {
+        var path = Path.Combine(directory, "control_state.json");
+        File.WriteAllText(path,
+            """{"enabled":true,"changed_by":"startup","ts":"2026-12-29T12:30:00Z"}""");
+
+        var repaired = new ControlStateStore(path).Read();
+        Assert(!repaired.Enabled, "invalid metadata must fail closed");
+        Assert(repaired.ChangedBy == "ui", "invalid metadata was not normalized to UI");
+        Assert(!new ControlStateStore(path).Read().Enabled,
+            "repaired state must remain disabled on disk");
     }
     finally
     {

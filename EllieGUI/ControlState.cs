@@ -40,7 +40,7 @@ internal sealed class ControlStateStore(string path)
 
         var changedBy = changedByValue.GetString();
         if (changedBy is not ("ui" or "voice"))
-            throw new JsonException("PC Control changed_by must be 'ui' or 'voice'.");
+            return WriteFromUi(false);
         return new ControlState(enabledValue.GetBoolean(), changedBy, timestamp);
     }
 

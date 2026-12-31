@@ -548,6 +548,11 @@ class HUD:
                         "detail": self._format_status_detail(),
                     }
                 )
+                if self._on_status_change is not None:
+                    try:
+                        self._on_status_change(self._current_state)
+                    except Exception:
+                        log.exception("HUD status change callback failed")
         if remaining <= 0.0:
             self._countdown_end = 0.0
             self._countdown_total = 0.0
@@ -637,6 +642,11 @@ class HUD:
                 "detail": self._format_status_detail(),
             }
         )
+        if self._on_status_change is not None:
+            try:
+                self._on_status_change(self._current_state)
+            except Exception:
+                log.exception("HUD status change callback failed")
 
     def _watch_external_close(self) -> None:
         if self._closing:

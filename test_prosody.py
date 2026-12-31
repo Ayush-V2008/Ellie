@@ -76,6 +76,45 @@ class ProsodySplitterTests(unittest.TestCase):
         self.assertEqual(_LockedSecrets().randbelow(2**31 - 1) + 1, 20261227)
 
 
+class VoiceModeTests(unittest.TestCase):
+    def test_voice_mode_api_and_locked_edge_selection(self):
+        player = ProsodyTTSPlayer()
+        player._xtts_enabled = True
+        try:
+            self.assertEqual(player.voice_mode, "xtts")
+            self.assertFalse(player.voice_locked)
+            self.assertEqual(player.xtts_state, "idle")
+            self.assertTrue(player._should_use_xtts())
+
+            player.set_voice_mode("edge", locked=True)
+            self.assertEqual(player.voice_mode, "edge")
+            self.assertTrue(player.voice_locked)
+            self.assertFalse(player._should_use_xtts())
+
+            player.set_voice_mode("xtts", locked=False)
+            self.assertTrue(player._should_use_xtts())
+            with self.assertRaises(ValueError):
+                player.set_voice_mode("unknown", locked=False)
+        finally:
+            player.shutdown()
+
+
+class TTSTempDirTests(unittest.TestCase):
+    def test_temp_dir_is_under_project_data_and_writable(self):
+        player = ProsodyTTSPlayer()
+        try:
+            temp_dir = Path(player._temp_dir).resolve()
+            data_root = (Path(config.BASE_DIR) / "data").resolve()
+            self.assertTrue(str(temp_dir).startswith(str(data_root)))
+            self.assertNotIn(".venv_xtts", str(temp_dir).lower())
+            probe = temp_dir / "probe.wav"
+            probe.write_bytes(b"RIFF")
+            self.assertTrue(probe.is_file())
+            probe.unlink()
+        finally:
+            player.shutdown()
+
+
 class ProsodyGapInsertionTests(unittest.TestCase):
     def make_player(self):
         player = object.__new__(ProsodyTTSPlayer)

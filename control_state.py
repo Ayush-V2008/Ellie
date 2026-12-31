@@ -2,7 +2,7 @@
 
 The gate is OFF by default and is reset to OFF every time Ellie starts.
 GUI/voice/typed layers all share ``data/control_state.json``:
-``{"enabled": bool, "changed_by": str, "ts": iso8601}``.
+``{"enabled": bool, "changed_by": "ui" | "voice", "ts": iso8601}``.
 """
 
 from __future__ import annotations
@@ -119,9 +119,10 @@ def is_enabled() -> bool:
 
 
 def set_enabled(enabled: bool, changed_by: str = "system") -> dict:
+    origin = "voice" if str(changed_by or "").strip().lower() == "voice" else "ui"
     state = {
         "enabled": bool(enabled),
-        "changed_by": str(changed_by or "system"),
+        "changed_by": origin,
         "ts": _now_iso(),
     }
     with _lock:
@@ -136,7 +137,7 @@ def set_enabled(enabled: bool, changed_by: str = "system") -> dict:
 
 def reset_on_startup() -> dict:
     """Force the gate OFF whenever Ellie starts (persisted for the GUI)."""
-    state = set_enabled(False, "startup")
+    state = set_enabled(False, "ui")
     log.info("CONTROL_RESET_ON_STARTUP enabled=False")
     return state
 

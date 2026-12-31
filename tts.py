@@ -183,6 +183,35 @@ class XTTSUnavailable(RuntimeError):
     """XTTS synthesis failed; the caller should fall back to Edge TTS."""
 
 
+def _make_tts_temp_dir() -> Path:
+    """Create a private TTS temp dir under project data/, never in .venv_xtts.
+
+    ``tempfile.mkdtemp()`` silently falls back to the current directory when
+    TEMP/TMP is missing or not writable; from a venv-launched process that can
+    land inside ``.venv_xtts``, where WAV writes fail. Use the project's own
+    writable state area instead (with an explicit %TEMP% fallback).
+    """
+    base = Path(config.BASE_DIR) / "data" / "tts_temp"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="ellie_tts_", dir=str(base)))
+    except OSError as exc:
+        log.warning("Could not create TTS temp dir under %s: %s", base, exc)
+
+    for variable in ("TEMP", "TMP"):
+        candidate = os.getenv(variable)
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if ".venv_xtts" in str(path).lower() or not path.is_dir():
+            continue
+        try:
+            return Path(tempfile.mkdtemp(prefix="ellie_tts_", dir=str(path)))
+        except OSError:
+            continue
+    raise TTSError("No writable temporary directory is available for speech output.")
+
+
 class _XTTSWorker:
     """Parent-side handle for the persistent XTTS worker subprocess."""
 
@@ -398,10 +427,12 @@ class TTSPlayer:
         self._pygame = None
         self._mixer_ready = False
         self._closed = False
-        self._temp_dir = Path(tempfile.mkdtemp(prefix="ellie_tts_"))
+        self._temp_dir = _make_tts_temp_dir()
 
         # XTTS state: idle -> loading -> ready | failed
         self._xtts_enabled = bool(getattr(config, "XTTS_ENABLED", True))
+        self._voice_mode = "xtts"
+        self._voice_locked = False
         self._xtts_state = "idle"
         self._xtts_error: str | None = None
         self._xtts_info: dict = {}
@@ -428,6 +459,35 @@ class TTSPlayer:
     def xtts_info(self) -> dict:
         with self._lock:
             return dict(self._xtts_info)
+
+    @property
+    def xtts_state(self) -> str:
+        with self._lock:
+            return self._xtts_state
+
+    @property
+    def voice_mode(self) -> str:
+        with self._lock:
+            return self._voice_mode
+
+    @property
+    def voice_locked(self) -> bool:
+        with self._lock:
+            return self._voice_locked
+
+    def set_voice_mode(self, mode: str, *, locked: bool) -> None:
+        normalized = str(mode or "").strip().lower()
+        if normalized not in {"edge", "xtts"}:
+            raise ValueError(f"unsupported voice mode: {mode!r}")
+        with self._lock:
+            self._voice_mode = normalized
+            self._voice_locked = bool(locked)
+
+    def _should_use_xtts(self) -> bool:
+        with self._lock:
+            return self._xtts_enabled and not (
+                self._voice_mode == "edge" and self._voice_locked
+            )
 
     def set_error_listener(self, callback: Callable[[str], None] | None) -> None:
         """Register a UI callback invoked when XTTS fails and Edge TTS is used."""
@@ -572,7 +632,7 @@ class TTSPlayer:
             return
         thread: threading.Thread | None = None
         with self._lock:
-            if self._closed or self._xtts_state != "idle":
+            if self._closed or self._xtts_state not in {"idle", "failed"}:
                 return
             if self._vram_holders:
                 self._xtts_reload_pending = True
@@ -591,6 +651,29 @@ class TTSPlayer:
             )
             self._xtts_thread = thread
         thread.start()
+
+    def load_xtts_and_wait(self, timeout: float | None = None) -> bool:
+        """Start or join XTTS loading and report whether the worker became ready."""
+        if not self._xtts_enabled:
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            state = self._xtts_state
+        if state in {"idle", "failed"}:
+            self.preload()
+        with self._lock:
+            if self._xtts_state == "ready" and self._xtts_worker is not None:
+                return True
+            if self._xtts_state != "loading":
+                return False
+        wait_seconds = (
+            float(config.XTTS_READY_TIMEOUT_SECONDS) if timeout is None else float(timeout)
+        )
+        if not self._xtts_ready_event.wait(timeout=max(0.0, wait_seconds)):
+            return False
+        with self._lock:
+            return self._xtts_state == "ready" and self._xtts_worker is not None
 
     def _xtts_start_worker(self, gen: int) -> None:
         started = time.perf_counter()
@@ -900,9 +983,10 @@ class TTSPlayer:
 
         start = time.perf_counter()
         sentences = split_sentences(clean)
+        use_xtts = self._should_use_xtts()
         stats: dict = {
             "text": clean,
-            "engine": "xtts" if self._xtts_enabled else "edge",
+            "engine": "xtts" if use_xtts else "edge",
             "sentences": [],
             "xtts_error": None,
             "first_audio_seconds": None,
@@ -927,7 +1011,7 @@ class TTSPlayer:
                     stats[key] = value
 
         try:
-            if self._xtts_enabled:
+            if use_xtts:
                 with self._lock:
                     self._xtts_busy += 1
                 busy_released = False

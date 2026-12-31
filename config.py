@@ -276,12 +276,15 @@ XTTS_VRAM_HEAVY_APPS = tuple(
     for part in (os.getenv("ELLIE_VRAM_HEAVY_APPS") or "godot,blender,unity,unreal,game").split(",")
     if part.strip()
 )
-XTTS_VOICE_CONFIG_PATH = BASE_DIR / "voice_samples" / "voice_config.json"
+# The control panel passes its resolved project root so a copied runtime uses
+# the project's XTTS environment and voice assets rather than its own directory.
+XTTS_ROOT = Path(os.getenv("ELLIE_XTTS_ROOT") or BASE_DIR).expanduser().resolve()
+XTTS_VOICE_CONFIG_PATH = XTTS_ROOT / "voice_samples" / "voice_config.json"
 XTTS_REFERENCE_IDS = ["004", "010", "013", "018", "022"]
-XTTS_REFERENCE_DIR = BASE_DIR / "voice_samples" / "clone_refs"
+XTTS_REFERENCE_DIR = XTTS_ROOT / "voice_samples" / "clone_refs"
 XTTS_TEMPERATURE = 0.55
-XTTS_PYTHON = BASE_DIR / ".venv_xtts" / "Scripts" / "python.exe"
-XTTS_WORKER_SCRIPT = BASE_DIR / "scripts" / "xtts_worker.py"
+XTTS_PYTHON = XTTS_ROOT / ".venv_xtts" / "Scripts" / "python.exe"
+XTTS_WORKER_SCRIPT = XTTS_ROOT / "scripts" / "xtts_worker.py"
 XTTS_STARTUP_TIMEOUT_SECONDS = 120.0
 XTTS_READY_TIMEOUT_SECONDS = 120.0
 XTTS_REQUEST_TIMEOUT_SECONDS = 60.0
