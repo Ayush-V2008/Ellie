@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import assistant
 import control_state
+import pc_capabilities
 from local_commands import CONTROL_BLOCKED_REPLY, LocalCommandHandler, StartMenuIndex
 
 
@@ -17,9 +18,14 @@ class PCControlBase(unittest.TestCase):
         self.state_path = Path(self._tmp.name) / "control_state.json"
         self._patch = patch.object(control_state, "STATE_PATH", self.state_path)
         self._patch.start()
+        self._log_patch = patch.object(
+            pc_capabilities, "ACTION_LOG_PATH", Path(self._tmp.name) / "action_log.jsonl"
+        )
+        self._log_patch.start()
         self.handler = LocalCommandHandler(start_menu=StartMenuIndex(roots=[]))
 
     def tearDown(self):
+        self._log_patch.stop()
         self._patch.stop()
         self._tmp.cleanup()
 
@@ -166,7 +172,7 @@ class DangerousConfirmTests(PCControlBase):
 
         self.handler.handle("shut down the pc")
         with patch.object(self.handler, "_shutdown_pc", return_value=("Shutting down the PC.", True)) as action:
-            result = self.handler.handle("yes")
+            result = self.handler.handle("confirm shutdown")
         action.assert_called_once()
         self.assertEqual(result.action, "shutdown_pc")
         self.assertTrue(result.success)
@@ -179,7 +185,7 @@ class DangerousConfirmTests(PCControlBase):
             action.assert_not_called()
         self.handler.handle("restart the pc")
         with patch.object(self.handler, "_restart_pc", return_value=("Restarting the PC.", True)) as action:
-            result = self.handler.handle("yes")
+            result = self.handler.handle("confirm restart")
         action.assert_called_once()
         self.assertEqual(result.action, "restart_pc")
 

@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import config
+import control_state
+import pc_capabilities
 from local_commands import (
     LocalCommandHandler,
     StartMenuIndex,
@@ -254,7 +256,22 @@ class AppMatcherTests(unittest.TestCase):
 
 class LocalActionGuardTests(unittest.TestCase):
     def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._state_patch = patch.object(
+            control_state, "STATE_PATH", Path(self._tmp.name) / "control_state.json"
+        )
+        self._state_patch.start()
+        self._log_patch = patch.object(
+            pc_capabilities, "ACTION_LOG_PATH", Path(self._tmp.name) / "action_log.jsonl"
+        )
+        self._log_patch.start()
+        control_state.set_enabled(True, "test")
         self.handler = LocalCommandHandler(start_menu=StartMenuIndex(roots=[]))
+
+    def tearDown(self):
+        self._log_patch.stop()
+        self._state_patch.stop()
+        self._tmp.cleanup()
 
     def test_llm_is_forbidden_from_claiming_unhandled_actions(self):
         cases = [
@@ -302,7 +319,7 @@ class LocalActionGuardTests(unittest.TestCase):
         self.assertEqual(first.action, "shutdown_pc_confirm")
 
         with patch.object(self.handler, "_shutdown_pc", return_value=("Shutting down the PC.", True)) as action:
-            second = self.handler.handle("yes")
+            second = self.handler.handle("confirm shutdown")
         action.assert_called_once()
         self.assertTrue(second.handled)
         self.assertTrue(second.success)

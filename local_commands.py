@@ -38,6 +38,7 @@ from typing import Callable, Iterable, Sequence
 
 import config
 import control_state
+import pc_capabilities
 
 log = logging.getLogger(__name__)
 
@@ -730,6 +731,7 @@ class LocalCommandHandler:
         self._pending_restart_confirm = False
         self._pending_close_confirm: str | None = None
         self._pending_delete_confirm: str | None = None
+        self._pending_action: tuple | None = None
         self._godot_cache: Path | None = None
         self._godot_searched = False
         self._on_timer_done = on_timer_done
@@ -741,6 +743,7 @@ class LocalCommandHandler:
             for key, spec in COMMON_APPS.items()
         }
         self._raw_transcript = ""
+        self._registry_entries_cache: list[ShortcutEntry] | None = None
 
     # ------------------------------------------------------------------ entry
     def handle(self, transcript: str, *, source: str = "voice") -> CommandResult:
@@ -778,125 +781,37 @@ class LocalCommandHandler:
                 "control_off",
             )
 
-        yes_phrases = {
-            "yes", "yeah", "yep", "sure", "confirm", "do it", "yes please", "ok", "okay",
-        }
-        no_phrases = {
-            "no", "nope", "cancel", "stop", "dont", "do not", "never mind", "nevermind",
-        }
+        pending_result = self._resolve_pending_action(flat, raw, source)
+        if pending_result is not None:
+            return pending_result
 
-        # --- pending lock PC confirmation -----------------------------------
-        if self._pending_lock_confirm:
-            self._pending_lock_confirm = False
-            if flat in yes_phrases or flat in {"lock it", "yes lock"}:
-                return self._run("lock_pc", self._lock_pc)
-            if flat in no_phrases:
-                return CommandResult(True, "Okay, lock cancelled.", True, "lock_pc_cancelled")
-            # Any unrelated command clears the pending confirmation.
-
-        # --- pending shutdown confirmation -----------------------------------
-        if self._pending_shutdown_confirm:
-            self._pending_shutdown_confirm = False
-            if flat in yes_phrases or flat in {"shut it down", "yes shut down"}:
-                return self._run("shutdown_pc", self._shutdown_pc)
-            if flat in no_phrases:
-                return CommandResult(True, "Okay, shutdown cancelled.", True, "shutdown_pc_cancelled")
-            # Any unrelated command clears the pending confirmation.
-
-        # --- pending restart confirmation ------------------------------------
-        if self._pending_restart_confirm:
-            self._pending_restart_confirm = False
-            if flat in yes_phrases or flat in {"restart it", "reboot it", "yes restart"}:
-                return self._run("restart_pc", self._restart_pc)
-            if flat in no_phrases:
-                return CommandResult(True, "Okay, restart cancelled.", True, "restart_pc_cancelled")
-
-        # --- pending close app confirmation ----------------------------------
-        if self._pending_close_confirm is not None:
-            target = self._pending_close_confirm
-            self._pending_close_confirm = None
-            if flat in yes_phrases or flat in {"close it", "yes close", "close it now"}:
-                return self._run("close_app", lambda: self._close_app(target))
-            if flat in no_phrases:
-                return CommandResult(True, "Okay, I'll leave it open.", True, "close_app_cancelled")
-
-        # --- pending delete confirmation -------------------------------------
-        if self._pending_delete_confirm is not None:
-            target = self._pending_delete_confirm
-            self._pending_delete_confirm = None
-            if flat in yes_phrases or flat in {"delete it", "yes delete", "remove it"}:
-                return self._run("delete", lambda: self._delete_target(target))
-            if flat in no_phrases:
-                return CommandResult(True, "Okay, nothing deleted.", True, "delete_cancelled")
-
-        # --- battery percentage (local, no Gemini) --------------------------
-        if re.fullmatch(
-            r"(?:what(?:s| is)?(?: my| the)? battery(?: percentage| level| percent| status)?|"
-            r"battery(?: percentage| level| percent| status| check)?|"
-            r"how much battery(?: is left| left)?|"
-            r"check battery)",
-            flat,
-        ):
-            return self._run("battery", self._battery_status)
-
-        # --- lock PC (asks for confirmation first) --------------------------
-        if re.fullmatch(
-            r"(?:lock(?: my| the)? (?:pc|computer|screen|laptop|windows)|lock pc|lock screen)",
-            flat,
-        ):
-            blocked = self._blocked_if_off("lock_pc")
-            if blocked is not None:
-                return blocked
-            self._pending_lock_confirm = True
+        matched = pc_capabilities.match_action(self, text, flat)
+        if matched is not None:
+            capability, payload = matched
+            target = pc_capabilities.target_for(payload)
+            if not control_state.is_enabled():
+                self._log_action_event(
+                    raw, capability.key, capability.tier, "blocked", target=target
+                )
+                return self._blocked(capability.key)
+            if capability.tier == pc_capabilities.SAFE:
+                return self._execute_capability(capability, payload, raw, source)
+            self._set_pending_action(capability, payload, raw, source)
+            self._log_action_event(
+                raw,
+                capability.key,
+                capability.tier,
+                "confirm_prompt",
+                target=target,
+            )
             return CommandResult(
                 True,
-                "Lock the PC now? Say yes to confirm or no to cancel.",
+                pc_capabilities.confirm_text_for(capability, payload),
                 True,
-                "lock_pc_confirm",
+                f"{capability.key}_confirm",
             )
 
-        # --- shutdown PC (asks for confirmation first) ------------------------
-        if re.fullmatch(
-            r"(?:shut\s*down(?:\s+(?:(?:the|my|this)\s+)?(?:pc|computer|laptop|system|windows))?|"
-            r"(?:power\s+off|turn\s+off)\s+(?:(?:the|my|this)\s+)?(?:pc|computer|laptop|system|windows))",
-            flat,
-        ):
-            blocked = self._blocked_if_off("shutdown_pc")
-            if blocked is not None:
-                return blocked
-            self._pending_shutdown_confirm = True
-            return CommandResult(
-                True,
-                "Shut down the PC now? Say yes to confirm or no to cancel.",
-                True,
-                "shutdown_pc_confirm",
-            )
-
-        # --- restart PC (dangerous, asks for confirmation first) --------------
-        if re.fullmatch(
-            r"(?:(?:restart|reboot)(?:\s+(?:(?:the|my|this)\s+)?(?:pc|computer|laptop|system|windows))?)",
-            flat,
-        ):
-            blocked = self._blocked_if_off("restart_pc")
-            if blocked is not None:
-                return blocked
-            self._pending_restart_confirm = True
-            return CommandResult(
-                True,
-                "Restart the PC now? Say yes to confirm or no to cancel.",
-                True,
-                "restart_pc_confirm",
-            )
-
-        # --- power saver / battery saver mode --------------------------------
-        if re.fullmatch(
-            r"(?:(?:turn\s+on|enable|activate|switch\s+to|start)\s+(?:the\s+)?)?"
-            r"(?:power|battery)\s+saver(?:\s+mode)?(?:\s+on)?",
-            flat,
-        ):
-            return self._run("power_saver", self._power_saver)
-
-        # --- time / date / day (fast-path local tools, no Gemini call) -------
+        # --- non-PC local tools (ungated info and gated timer) --------------
         if self._is_time_question(flat):
             return self._time_result()
         if self._is_day_question(flat):
@@ -904,41 +819,6 @@ class LocalCommandHandler:
         if self._is_date_question(flat):
             return self._date_result()
 
-        brightness_intent = self._brightness_intent(flat)
-        if brightness_intent is not None:
-            action, value = brightness_intent
-            return self._run("brightness", lambda: self._brightness(action, value))
-
-        # --- volume ----------------------------------------------------------
-        volume_action = self._volume_intent(flat)
-        if volume_action:
-            if volume_action.startswith("set:"):
-                try:
-                    volume_value = int(volume_action.split(":", 1)[1])
-                except ValueError:
-                    volume_value = None
-                return self._run("volume", lambda: self._volume("set", volume_value))
-            return self._run("volume", lambda: self._volume(volume_action))
-
-        # --- media keys ------------------------------------------------------
-        media_action = self._media_intent(flat)
-        if media_action is not None:
-            return self._run("media", lambda: self._media(media_action))
-
-        # --- type / click / keys (all PC actions behind the gate) ------------
-        type_payload = self._type_intent(text)
-        if type_payload is not None:
-            return self._run("type", lambda: self._type_text(type_payload))
-
-        click_action = self._click_intent(flat)
-        if click_action is not None:
-            return self._run("click", lambda: self._click(click_action))
-
-        key_tokens = self._keys_intent(flat)
-        if key_tokens is not None:
-            return self._run("keys", lambda: self._press_keys(key_tokens))
-
-        # --- timer -----------------------------------------------------------
         timer_intent = self._timer_intent(flat)
         if timer_intent is not None:
             action, duration_seconds, duration_label = timer_intent
@@ -951,68 +831,132 @@ class LocalCommandHandler:
                 return self._cancel_timer()
             return self._timer_time_left()
 
-        # --- screenshot ------------------------------------------------------
-        if flat in {
-            "screenshot",
-            "screen shot",
-            "take screenshot",
-            "take a screenshot",
-            "click screenshot",
-            "click a screenshot",
-            "take screenshot of screen",
-            "take a screenshot of the screen",
-            "capture screen",
-            "capture the screen",
-            "capture screenshot",
-            "capture a screenshot",
-            "grab screenshot",
-        }:
-            return self._run("screenshot", self._screenshot)
-
-        # --- search YouTube / Google ----------------------------------------
-        yt_query = self._youtube_query(text)
-        if yt_query is not None:
-            return self._run("search_youtube", lambda: self._search("youtube", yt_query))
-        google_query = self._google_query(text)
-        if google_query is not None:
-            return self._run("search_google", lambda: self._search("google", google_query))
-
-        # --- close app (dangerous, always asks confirmation when ON) ---------
-        close_target = self._match_target(text, close=True)
-        if close_target is not None:
-            blocked = self._blocked_if_off("close_app")
-            if blocked is not None:
-                return blocked
-            self._pending_close_confirm = close_target
-            return CommandResult(
-                True,
-                f"Close {close_target} now? Say yes to confirm or no to cancel.",
-                True,
-                "close_app_confirm",
-            )
-
-        # --- delete (dangerous, always asks confirmation when ON) ------------
-        delete_target = self._match_delete_target(text)
-        if delete_target is not None:
-            blocked = self._blocked_if_off("delete")
-            if blocked is not None:
-                return blocked
-            self._pending_delete_confirm = delete_target
-            return CommandResult(
-                True,
-                f"Delete {delete_target}? Say yes to confirm or no to cancel.",
-                True,
-                "delete_confirm",
-            )
-
-        # --- open app --------------------------------------------------------
-        open_target = self._match_target(text, close=False)
-        if open_target is not None:
-            return self._run("open_app", lambda: self._open_app(open_target))
-
         return CommandResult(False)
 
+    def _log_action_event(
+        self, phrase: str, action: str, tier: str, result: str, *, target: str = "", detail: str = ""
+    ) -> None:
+        pc_capabilities.log_action(
+            phrase, action, tier, result, target=target, detail=detail
+        )
+
+    def _set_pending_action(
+        self,
+        capability: "pc_capabilities.ActionCapability",
+        payload: tuple,
+        phrase: str,
+        source: str,
+    ) -> None:
+        self._pending_action = (capability, payload, phrase, source)
+        if capability.key == "lock_pc":
+            self._pending_lock_confirm = True
+        elif capability.key == "shutdown_pc":
+            self._pending_shutdown_confirm = True
+        elif capability.key == "restart_pc":
+            self._pending_restart_confirm = True
+        elif capability.key == "close_app" and payload:
+            self._pending_close_confirm = str(payload[0])
+        elif capability.key == "delete" and payload:
+            self._pending_delete_confirm = str(payload[0])
+
+    def _resolve_pending_action(
+        self, flat: str, raw: str, source: str
+    ) -> CommandResult | None:
+        pending = getattr(self, "_pending_action", None)
+        if pending is None:
+            return None
+        capability, payload, phrase, _pending_source = pending
+        allowed = (
+            pc_capabilities.GENERIC_YES
+            if capability.tier == pc_capabilities.CONFIRM
+            else set(capability.confirm_phrases)
+        )
+        if flat in allowed:
+            self._clear_pending_confirmations()
+            return self._execute_capability(capability, payload, phrase, source)
+        if flat in pc_capabilities.GENERIC_NO:
+            self._clear_pending_confirmations()
+            self._log_action_event(
+                phrase,
+                capability.key,
+                capability.tier,
+                "cancelled",
+                target=pc_capabilities.target_for(payload),
+                detail=raw,
+            )
+            return CommandResult(True, capability.cancel_text, True, f"{capability.key}_cancelled")
+        if (
+            capability.tier == pc_capabilities.DANGEROUS
+            and flat in (set(pc_capabilities.GENERIC_YES) | {"confirm"})
+        ):
+            # Keep the pending request alive until the explicit phrase is used.
+            phrase_example = capability.confirm_phrases[0] if capability.confirm_phrases else "confirm"
+            self._log_action_event(
+                phrase,
+                capability.key,
+                capability.tier,
+                "confirm_rejected",
+                target=pc_capabilities.target_for(payload),
+                detail=raw,
+            )
+            return CommandResult(
+                True,
+                f"Not yet. Say '{phrase_example}' to {capability.name}, or no to cancel.",
+                True,
+                f"{capability.key}_confirm",
+            )
+        self._clear_pending_confirmations()
+        return None
+
+    def _resolve_capability_handler(self, handler_name: str):
+        if "." in handler_name:
+            import importlib
+
+            module_name, attribute = handler_name.rsplit(".", 1)
+            return getattr(importlib.import_module(module_name), attribute)
+        return getattr(self, handler_name)
+
+    def _execute_capability(
+        self,
+        capability: "pc_capabilities.ActionCapability",
+        payload: tuple,
+        phrase: str,
+        source: str,
+    ) -> CommandResult:
+        target = pc_capabilities.target_for(payload)
+        if not control_state.is_enabled():
+            self._log_action_event(
+                phrase, capability.key, capability.tier, "blocked", target=target
+            )
+            return self._blocked(capability.key)
+        try:
+            func = self._resolve_capability_handler(capability.handler)
+            message, success = func(*payload)
+        except Exception as exc:  # local commands must never crash Ellie
+            detail = self._short_error(exc)
+            self._log_action_event(
+                phrase, capability.key, capability.tier, "failed", target=target, detail=detail
+            )
+            return CommandResult(
+                True,
+                f"{capability.key.replace('_', ' ')} failed: {detail}",
+                False,
+                capability.key,
+            )
+        result = "ok" if success else "failed"
+        self._log_action_event(
+            phrase,
+            capability.key,
+            capability.tier,
+            result,
+            target=target,
+            detail=str(message or "")[:300],
+        )
+        return CommandResult(True, message, bool(success), capability.key)
+
+
     def _clear_pending_confirmations(self) -> None:
+        self._pending_action = None
         self._pending_lock_confirm = False
         self._pending_shutdown_confirm = False
         self._pending_restart_confirm = False
@@ -1078,8 +1022,126 @@ class LocalCommandHandler:
         return "Restarting the PC.", True
 
     @staticmethod
-    def _delete_target(target: str) -> tuple[str, bool]:
-        return f"I'm not deleting {target} yet, Ayush. I won't touch it.", False
+    def _sleep_pc(action: str = "sleep") -> tuple[str, bool]:
+        if os.name != "nt":
+            return "Sleep is only supported on Windows.", False
+        hibernate = str(action).lower() == "hibernate"
+        label = "hibernate" if hibernate else "sleep"
+        try:
+            ok = bool(ctypes.windll.powrprof.SetSuspendState(1 if hibernate else 0, 0, 0))
+        except Exception as exc:  # noqa: BLE001
+            return f"Could not put the PC to {label}: {LocalCommandHandler._short_error(exc)}", False
+        if not ok:
+            return f"Windows refused the request to {label} the PC.", False
+        return (f"Hibernating the PC.", True) if hibernate else ("Putting the PC to sleep.", True)
+
+    @staticmethod
+    def _refuse_permanent_delete(target: str) -> tuple[str, bool]:
+        return (
+            f"I don't do permanent deletes, Ayush — {target} stays right where it is. "
+            "Say 'delete' without the permanent part and I'll move it to the Recycle Bin instead.",
+            False,
+        )
+
+    @staticmethod
+    def _resolve_user_path(target: str) -> Path | None:
+        raw = (target or "").strip().strip("\"'")
+        if not raw:
+            return None
+        expanded = Path(os.path.expandvars(os.path.expanduser(raw)))
+        candidates: list[Path] = []
+        if expanded.is_absolute():
+            candidates.append(expanded)
+        else:
+            candidates.append(Path.cwd() / expanded)
+            home = Path.home()
+            bases = [
+                home / "Desktop",
+                home / "OneDrive" / "Desktop",
+                home / "Documents",
+                home / "OneDrive" / "Documents",
+                home / "Downloads",
+                home / "Pictures",
+                home / "Videos",
+                home / "Music",
+            ]
+            candidates.extend(base / expanded for base in bases)
+        for candidate in candidates:
+            try:
+                if candidate.exists():
+                    return candidate.resolve()
+            except OSError:
+                continue
+        return None
+
+    @staticmethod
+    def _send_to_recycle_bin(path: Path) -> None:
+        """Move a file/folder to the Windows Recycle Bin; never permanent delete."""
+        if os.name != "nt":
+            raise OSError("The Recycle Bin is only available on Windows.")
+        path = Path(path)
+        if path.parent == path or not path.name:
+            raise OSError("Refusing to touch a drive root.")
+        try:
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(str(path.anchor))
+        except Exception:
+            drive_type = 0
+        # Recycle Bin only reliably exists on fixed/removable local volumes.
+        if drive_type not in (2, 3):
+            raise OSError("This location doesn't support the Recycle Bin, so I won't delete permanently.")
+        from ctypes import wintypes
+
+        class _ShFileOpStructW(ctypes.Structure):
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", ctypes.c_ushort),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 3
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+        operation = _ShFileOpStructW()
+        operation.hwnd = None
+        operation.wFunc = FO_DELETE
+        operation.pFrom = str(path) + "\0"
+        operation.pTo = None
+        operation.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        shell32 = ctypes.windll.shell32
+        shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_ShFileOpStructW)]
+        shell32.SHFileOperationW.restype = ctypes.c_int
+        result = shell32.SHFileOperationW(ctypes.byref(operation))
+        if result != 0:
+            raise OSError(f"Windows Recycle Bin error {result}")
+        if operation.fAnyOperationsAborted:
+            raise OSError("Windows cancelled the Recycle Bin move.")
+
+    def _delete_target(self, target: str) -> tuple[str, bool]:
+        path = self._resolve_user_path(target)
+        if path is None:
+            return f"I couldn't find {target}, so nothing was deleted.", False
+        try:
+            self._send_to_recycle_bin(path)
+        except OSError as exc:
+            return (
+                f"I couldn't move {path.name} to the Recycle Bin: {self._short_error(exc)}. "
+                "Nothing was deleted permanently.",
+                False,
+            )
+        if path.exists():
+            return (
+                f"I asked Windows to move {path.name} to the Recycle Bin, but it's still there. "
+                "Nothing was permanently deleted.",
+                False,
+            )
+        return f"Moved {path.name} to the Recycle Bin.", True
 
     @staticmethod
     def _power_saver() -> tuple[str, bool]:
@@ -1244,6 +1306,10 @@ class LocalCommandHandler:
     @staticmethod
     def _volume_intent(flat: str) -> str | None:
         if "volume" not in flat:
+            if flat in {"mute", "mute audio", "mute sound", "mute the sound"}:
+                return "mute"
+            if flat in {"unmute", "unmute audio", "unmute sound", "unmute the sound"}:
+                return "unmute"
             return None
 
         for match in re.finditer(r"(?<![\d.-])(\d{1,3})(?![\d.-])", flat):
@@ -1722,6 +1788,76 @@ class LocalCommandHandler:
         return target or None
 
     # -------------------------------------------------------------- resolution
+    def _registry_app_entries(self) -> list[ShortcutEntry]:
+        """Installed desktop apps from the Windows App Paths registry keys."""
+        if self._registry_entries_cache is not None:
+            return self._registry_entries_cache
+        entries: list[ShortcutEntry] = []
+        if os.name == "nt":
+            try:
+                import winreg  # type: ignore
+
+                seen: set[str] = set()
+                for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                    for view in (0, getattr(winreg, "KEY_WOW64_64KEY", 0)):
+                        subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+                        try:
+                            root = winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | view)
+                        except OSError:
+                            continue
+                        with root:
+                            index = 0
+                            while True:
+                                try:
+                                    exe_name = winreg.EnumKey(root, index)
+                                except OSError:
+                                    break
+                                index += 1
+                                try:
+                                    with winreg.OpenKey(root, exe_name) as app_key:
+                                        value, _kind = winreg.QueryValueEx(app_key, "")
+                                except OSError:
+                                    continue
+                                exe_path = Path(os.path.expandvars(str(value).strip().strip('"')))
+                                if not exe_path.is_file():
+                                    continue
+                                raw_name = Path(exe_name).stem
+                                if not raw_name or raw_name.lower() in seen:
+                                    continue
+                                seen.add(raw_name.lower())
+                                display = raw_name.replace("_", " ").strip()
+                                normalized = normalize_app_name(display)
+                                entries.append(
+                                    ShortcutEntry(
+                                        display,
+                                        normalized,
+                                        _compact(normalized),
+                                        exe_path,
+                                        "registry",
+                                    )
+                                )
+            except Exception as exc:  # noqa: BLE001
+                log.debug("App Paths registry discovery failed: %s", exc)
+        self._registry_entries_cache = entries
+        return entries
+
+    def _path_app_entry(self, query: str) -> ShortcutEntry | None:
+        """Resolve an executable on PATH (e.g. 'notepad', 'code')."""
+        if os.name != "nt":
+            return None
+        name = (query or "").strip().strip('"')
+        if not name:
+            return None
+        found = shutil.which(name)
+        if not found and not name.lower().endswith(".exe"):
+            found = shutil.which(name + ".exe")
+        if not found:
+            return None
+        path = Path(found)
+        display = path.stem
+        normalized = normalize_app_name(display)
+        return ShortcutEntry(display, normalized, _compact(normalized), path, "path")
+
     def resolve_app(self, query: str) -> ResolvedApp | None:
         q_norm = normalize_app_name(query)
         if not q_norm:
@@ -1734,7 +1870,10 @@ class LocalCommandHandler:
             return resolved
 
         self.start_menu.maybe_refresh()
-        discovered = list(self.start_menu.entries)
+        discovered = list(self.start_menu.entries) + self._registry_app_entries()
+        path_entry = self._path_app_entry(query)
+        if path_entry is not None:
+            discovered.append(path_entry)
 
         # Exact name match always wins at score 1.0, before any fuzzy scoring.
         for key, norms in self._common_norms.items():
@@ -1880,10 +2019,11 @@ class LocalCommandHandler:
         resolved = self.resolve_app(target)
         if resolved is None:
             return f"I couldn't find an app called {target}.", False
+        before_pids = self._matching_app_pids(resolved, target) if psutil is not None else set()
+        handle = None
 
         vram_reason = self._vram_reason_for(target, resolved)
         if vram_reason is not None:
-            before_pids = self._matching_app_pids(resolved, target)
             if self._on_vram_needed is not None:
                 try:
                     self._on_vram_needed(vram_reason)
@@ -1891,9 +2031,9 @@ class LocalCommandHandler:
                     log.debug("VRAM acquire hook failed for %s", vram_reason, exc_info=True)
             try:
                 if resolved.common is not None:
-                    self._launch_common(resolved.common)
+                    handle = self._launch_common(resolved.common)
                 elif resolved.shortcut is not None:
-                    self._launch_shortcut(resolved.shortcut)
+                    handle = self._launch_shortcut(resolved.shortcut)
                 else:  # pragma: no cover - defensive
                     raise RuntimeError(f"No launch target for {resolved.display_name}")
             except Exception:
@@ -1904,21 +2044,46 @@ class LocalCommandHandler:
                         log.debug("VRAM release hook failed for %s", vram_reason, exc_info=True)
                 raise
             self._watch_vram_app(vram_reason, resolved, target, before_pids)
-            return f"Opening {resolved.display_name}.", True
+            return self._open_verification(resolved, target, handle, before_pids)
 
         if resolved.common is not None:
-            self._launch_common(resolved.common)
+            handle = self._launch_common(resolved.common)
         elif resolved.shortcut is not None:
-            self._launch_shortcut(resolved.shortcut)
+            handle = self._launch_shortcut(resolved.shortcut)
         else:  # pragma: no cover - defensive
             return f"I couldn't find an app called {target}.", False
-        return f"Opening {resolved.display_name}.", True
+        return self._open_verification(resolved, target, handle, before_pids)
+
+    def _open_verification(
+        self,
+        resolved: ResolvedApp,
+        target: str,
+        handle,
+        before_pids: set[int],
+    ) -> tuple[str, bool]:
+        # Shell/URI launches and mocked launch helpers do not expose a handle;
+        # in that case report the launch request rather than pretending to verify.
+        if not isinstance(handle, subprocess.Popen):
+            return f"Opening {resolved.display_name}.", True
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if handle.poll() is None:
+                return f"Opened {resolved.display_name}.", True
+            if psutil is not None:
+                current = self._matching_app_pids(resolved, target)
+                if current - before_pids:
+                    return f"Opened {resolved.display_name}.", True
+            time.sleep(0.25)
+        return (
+            f"I tried to open {resolved.display_name}, but I couldn't confirm it started.",
+            False,
+        )
 
     @staticmethod
     def _startfile(target: str) -> None:
         os.startfile(target)  # type: ignore[attr-defined]  # Windows only
 
-    def _launch_shortcut(self, shortcut: ShortcutEntry) -> None:
+    def _launch_shortcut(self, shortcut: ShortcutEntry):
         if shortcut.app_id:
             try:
                 subprocess.Popen(
@@ -1927,15 +2092,16 @@ class LocalCommandHandler:
                 )
             except OSError as exc:
                 raise RuntimeError(f"Windows could not launch the app ({exc})") from exc
-            return
+            return None
         if shortcut.path is None:
             raise RuntimeError(f"No launch target for {shortcut.display_name}")
         try:
             self._startfile(str(shortcut.path))
         except OSError as exc:
             raise RuntimeError(f"Windows could not open the shortcut ({exc})") from exc
+        return None
 
-    def _launch_common(self, spec: AppSpec) -> None:
+    def _launch_common(self, spec: AppSpec):
         # 1) Known executable locations.
         for raw in spec.paths:
             expanded = os.path.expandvars(raw)
@@ -1948,13 +2114,14 @@ class LocalCommandHandler:
                 if found:
                     candidate = Path(found)
             if candidate is not None:
+                if candidate.suffix.lower() == ".exe" and candidate.is_file():
+                    return subprocess.Popen([str(candidate)], cwd=str(candidate.parent))
                 self._startfile(str(candidate))
-                return
+                return None
             if raw.lower() == "calc.exe":
                 # Shell:AppsFolder alias - works even if calc.exe is not on PATH.
                 try:
-                    subprocess.Popen(["calc.exe"], close_fds=True)
-                    return
+                    return subprocess.Popen(["calc.exe"], close_fds=True)
                 except OSError:
                     pass
 
@@ -1962,31 +2129,28 @@ class LocalCommandHandler:
         if spec.locate_godot:
             shortcut = self.start_menu.find_named(spec.shortcut_names)
             if shortcut is not None:
-                self._launch_shortcut(shortcut)
-                return
+                return self._launch_shortcut(shortcut)
             exe = self._locate_godot()
             if exe is not None:
-                subprocess.Popen([str(exe)], cwd=str(exe.parent))
-                return
+                return subprocess.Popen([str(exe)], cwd=str(exe.parent))
 
         # 3) Matching Start Menu shortcut (also covers Store / PWA installs).
         shortcut = self.start_menu.find_named(spec.shortcut_names) if spec.shortcut_names else None
         if shortcut is not None:
-            self._launch_shortcut(shortcut)
-            return
+            return self._launch_shortcut(shortcut)
 
         # 4) URI handler (Settings etc.).
         if spec.uri and spec.uri != "notepad.exe":
             try:
                 self._startfile(spec.uri)
-                return
+                return None
             except OSError:
                 pass
 
         # 5) Web fallback (Spotify Web, YouTube Music).
         if spec.url:
             if webbrowser.open(spec.url, new=2):
-                return
+                return None
             raise RuntimeError("no browser was available for the web fallback")
 
         raise RuntimeError(f"{spec.display_name} does not seem to be installed")
@@ -2049,6 +2213,79 @@ class LocalCommandHandler:
         return None
 
     # ------------------------------------------------------------------- close
+    _CLOSE_GRACE_SECONDS = 3.0
+
+    def _protected_pids(self) -> set[int]:
+        protected = {os.getpid()}
+        try:
+            protected.add(os.getppid())
+        except Exception:
+            pass
+        if psutil is not None:
+            try:
+                for parent in psutil.Process(os.getpid()).parents():
+                    protected.add(parent.pid)
+            except Exception:
+                pass
+        return protected
+
+    @staticmethod
+    def _pid_alive(proc) -> bool:
+        try:
+            if not proc.is_running():
+                return False
+            status = proc.status() if hasattr(proc, "status") else "running"
+            return str(status).lower() != "zombie"
+        except Exception:
+            return False
+
+    def _collect_tree(self, roots: Sequence, protected: set[int]) -> list:
+        by_pid: dict[int, object] = {}
+        for proc in roots:
+            try:
+                pid = int(proc.pid)
+            except Exception:
+                continue
+            if pid <= 4 or pid in protected:
+                continue
+            by_pid[pid] = proc
+            try:
+                for child in proc.children(recursive=True):
+                    if child.pid > 4 and child.pid not in protected:
+                        by_pid[child.pid] = child
+            except Exception:
+                continue
+        return list(by_pid.values())
+
+    def _force_terminate_tree(self, procs: Sequence, protected: set[int]) -> bool:
+        ordered = list(reversed(procs))
+        for proc in ordered:
+            try:
+                if getattr(proc, "pid", 0) in protected:
+                    continue
+                if self._pid_alive(proc):
+                    proc.terminate()
+            except Exception:
+                continue
+        survivors = [p for p in procs if self._pid_alive(p)]
+        if survivors and psutil is not None:
+            try:
+                _gone, survivors = psutil.wait_procs(survivors, timeout=1.5)
+            except Exception:
+                pass
+        for proc in survivors:
+            try:
+                if self._pid_alive(proc):
+                    proc.kill()
+            except Exception:
+                continue
+        if survivors and psutil is not None:
+            try:
+                psutil.wait_procs(survivors, timeout=1.0)
+            except Exception:
+                pass
+        return not any(self._pid_alive(proc) for proc in procs)
+
     def _close_app(self, target: str) -> tuple[str, bool]:
         if psutil is None:
             return "Closing apps needs the psutil package. Please install requirements.", False
@@ -2057,19 +2294,15 @@ class LocalCommandHandler:
         if resolved is None:
             return f"I couldn't find an app called {target}.", False
         name = resolved.display_name
-
-        protected = {os.getpid()}
-        try:
-            protected.add(os.getppid())
-        except Exception:
-            pass
-
+        protected = self._protected_pids()
         windows = self._visible_windows()
-        signaled = 0
+        roots: list = []
+        hwnds: list[int] = []
+        only_explorer = False
+        root_pids: set[int] = set()
 
         if resolved.common is not None and resolved.common.process_patterns:
             patterns = tuple(p.lower() for p in resolved.common.process_patterns)
-            matched = []
             for proc in self._iter_processes():
                 try:
                     pname = (proc.info.get("name") or "").lower()
@@ -2078,65 +2311,97 @@ class LocalCommandHandler:
                 if proc.pid in protected or proc.pid <= 4:
                     continue
                 if any(fnmatch.fnmatch(pname, pat) for pat in patterns):
-                    matched.append(proc)
-            if not matched:
-                return f"{name} doesn't seem to be running.", True
-
-            pids = {p.pid for p in matched}
+                    roots.append(proc)
+                    root_pids.add(proc.pid)
             only_explorer = patterns == ("explorer.exe",)
-            for hwnd, title, pid, cls in windows:
-                if pid not in pids or pid in protected:
+            for hwnd, _title, pid, cls in windows:
+                if pid not in root_pids or pid in protected:
                     continue
                 if only_explorer and cls != "CabinetWClass":
-                    # Never post WM_CLOSE to the desktop/taskbar (Progman etc.).
                     continue
                 if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
                     continue
-                if self._post_close(hwnd):
-                    signaled += 1
-
-            if signaled:
-                return f"Closed {name}.", True
-
-            # No visible window (tray/background app): terminate if safe.
-            if not resolved.common.safe_to_terminate:
-                return f"{name} has no open folder windows to close.", True
-            terminated = self._terminate(matched, protected)
-            if terminated:
-                return f"Closed {name}.", True
-            return f"I couldn't close {name}. It may be running as administrator.", False
-
-        # Shortcut-only app: close windows whose title or process matches.
-        q_tokens = self._meaningful_tokens(target)
-        title_windows = [
-            (hwnd, title, pid, cls)
-            for hwnd, title, pid, cls in windows
-            if pid not in protected and cls not in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
-            and self._title_matches(title, q_tokens, resolved.shortcut)
-        ]
-        for hwnd, _title, _pid, _cls in title_windows:
-            if self._post_close(hwnd):
-                signaled += 1
-        if signaled:
-            return f"Closed {name}.", True
-
-        # Process-name fallback for shortcut-only apps without a matching title.
-        compact_q = _compact(target)
-        candidates = []
-        if compact_q:
+                hwnds.append(hwnd)
+            if not roots:
+                return f"{name} doesn't seem to be running.", True
+        else:
+            q_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(name)
+            title_windows = [
+                (hwnd, title, pid)
+                for hwnd, title, pid, cls in windows
+                if pid not in protected
+                and cls not in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+                and self._title_matches(title, q_tokens, resolved.shortcut)
+            ]
+            for hwnd, _title, pid in title_windows:
+                hwnds.append(hwnd)
+                root_pids.add(pid)
+            compact_q = _compact(target)
+            exe_stem = ""
+            if resolved.shortcut is not None and resolved.shortcut.path is not None:
+                exe_stem = _compact(resolved.shortcut.path.stem)
             for proc in self._iter_processes():
                 if proc.pid in protected or proc.pid <= 4:
+                    continue
+                if proc.pid in root_pids:
+                    roots.append(proc)
                     continue
                 try:
                     pname = (proc.info.get("name") or "").lower()
                 except Exception:
                     continue
-                stem = Path(pname).stem
-                if stem == compact_q or _compact(stem) == compact_q:
-                    candidates.append(proc)
-        if candidates and self._terminate(candidates, protected):
+                stem = _compact(Path(pname).stem)
+                if stem and (stem == compact_q or (exe_stem and stem == exe_stem)):
+                    roots.append(proc)
+                    root_pids.add(proc.pid)
+            if not roots and not hwnds:
+                return f"{name} doesn't seem to be running.", True
+
+        if only_explorer:
+            signaled = sum(1 for hwnd in hwnds if self._post_close(hwnd))
+            if signaled:
+                return f"Closed {name}.", True
+            if not hwnds:
+                return f"{name} has no open folder windows to close.", True
+            return f"I couldn't close {name}'s folder windows.", False
+
+        signaled = 0
+        for hwnd in hwnds:
+            if self._post_close(hwnd):
+                signaled += 1
+
+        # Wait for a graceful exit before forcing anything.
+        deadline = time.monotonic() + self._CLOSE_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            if roots and not any(self._pid_alive(proc) for proc in roots):
+                return f"Closed {name}.", True
+            if not roots and not any(
+                self._pid_alive(psutil.Process(pid)) for pid in root_pids
+            ):
+                return f"Closed {name}.", True
+            time.sleep(0.1)
+
+        if not signaled and not hwnds:
+            # Background/tray process with no window to close gracefully.
+            pass
+        tree = self._collect_tree(roots, protected) if roots else [
+            psutil.Process(pid) for pid in root_pids if pid not in protected
+        ]
+        if not tree:
+            return f"{name} doesn't seem to be running.", True
+        if not any(self._pid_alive(proc) for proc in tree):
             return f"Closed {name}.", True
-        return f"{name} doesn't seem to be running.", True
+        forced_ok = self._force_terminate_tree(tree, protected)
+        if forced_ok and not any(self._pid_alive(proc) for proc in tree):
+            return (
+                f"Closed {name} after forcing it to quit because it didn't respond in time. "
+                "If it had unsaved changes, they may not have been saved.",
+                True,
+            )
+        return (
+            f"I couldn't close {name}. It may be running as administrator or still waiting on a save prompt.",
+            False,
+        )
 
     @staticmethod
     def _meaningful_tokens(text: str) -> set[str]:

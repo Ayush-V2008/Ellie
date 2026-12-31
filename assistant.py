@@ -2040,7 +2040,9 @@ class EllieAssistant:
         self.hud.show("speaking")
         self._speak_with_wake_mute(text, epoch)
 
-    def _handle_voice_switch_command(self, requested: str, gen: int) -> None:
+    def _handle_voice_switch_command(
+        self, requested: str, gen: int, *, user_text: str = "", source: str = "voice"
+    ) -> None:
         current = self.tts.voice_mode
         log.info(
             "VOICE_SWITCH requested=%s current=%s locked=%s",
@@ -2060,14 +2062,16 @@ class EllieAssistant:
             reply = "Already on Edge." if requested == "edge" else "I'm already in my real voice."
             self.hud.set_reply(reply)
             print(f"Ellie (voice): {reply}")
+            if user_text:
+                self._log_chat_exchange(user_text, reply, source)
             self._speak_reply(reply, gen)
             return
         if requested == "edge":
-            self._voice_switch_to_edge(gen)
+            self._voice_switch_to_edge(gen, user_text=user_text, source=source)
         else:
-            self._voice_switch_to_xtts(gen)
+            self._voice_switch_to_xtts(gen, user_text=user_text, source=source)
 
-    def _voice_switch_to_edge(self, gen: int) -> None:
+    def _voice_switch_to_edge(self, gen: int, *, user_text: str = "", source: str = "voice") -> None:
         # a. Flush/cancel the current TTS sentence queue.
         try:
             self.tts.stop()
@@ -2075,7 +2079,10 @@ class EllieAssistant:
             log.debug("TTS stop failed before Edge switch", exc_info=True)
 
         # b. Speak in XTTS and wait until playback finishes.
-        self._speak_voice_transition_line("Fine. Switching to Edge, freeing your GPU.", gen)
+        reply = "Fine. Switching to Edge, freeing your GPU."
+        self._speak_voice_transition_line(reply, gen)
+        if user_text:
+            self._log_chat_exchange(user_text, reply, source)
 
         # c. Only after speech finishes, unload XTTS and free GPU memory.
         vram_before = self.tts.get_vram_mib()
@@ -2098,7 +2105,7 @@ class EllieAssistant:
             return
         self._start_followup(gen)
 
-    def _voice_switch_to_xtts(self, gen: int) -> None:
+    def _voice_switch_to_xtts(self, gen: int, *, user_text: str = "", source: str = "voice") -> None:
         # a. Flush/cancel the current TTS sentence queue.
         try:
             self.tts.stop()
@@ -2123,9 +2130,10 @@ class EllieAssistant:
         if not loaded:
             log.error("VOICE_SWITCH xtts failed; staying locked on Edge.")
             if not self._shutdown.is_set() and gen == self._current_gen():
-                self._speak_voice_transition_line(
-                    "I couldn't load my real voice. Staying on Edge.", gen
-                )
+                reply = "I couldn't load my real voice. Staying on Edge."
+                self._speak_voice_transition_line(reply, gen)
+                if user_text:
+                    self._log_chat_exchange(user_text, reply, source)
                 self._sync_voice_hud()
                 self._start_followup(gen)
             return
@@ -2135,7 +2143,10 @@ class EllieAssistant:
         self._sync_voice_hud()
 
         # e. Speak the confirmation in XTTS.
-        self._speak_voice_transition_line("Back. Missed me?", gen)
+        reply = "Back. Missed me?"
+        self._speak_voice_transition_line(reply, gen)
+        if user_text:
+            self._log_chat_exchange(user_text, reply, source)
         self._start_followup(gen)
 
     # ------------------------------------------------------- utterance handling
@@ -2256,12 +2267,17 @@ class EllieAssistant:
         # ---- MANUAL VOICE SWITCH (local, never calls a model) -----------------
         requested_voice = model_control.parse_voice_switch_command(text)
         if requested_voice is not None:
-            self._handle_voice_switch_command(requested_voice, gen)
+            self._handle_voice_switch_command(
+                requested_voice, gen, user_text=text, source=source
+            )
             return
         legacy_voice_cmd = model_control.parse_voice_command(text)
         if legacy_voice_cmd is not None:
             self._handle_voice_switch_command(
-                "edge" if legacy_voice_cmd == "unload" else "xtts", gen
+                "edge" if legacy_voice_cmd == "unload" else "xtts",
+                gen,
+                user_text=text,
+                source=source,
             )
             return
 

@@ -327,54 +327,6 @@ def _extract_target(action: str, text: str) -> str:
 
 
 class PCActionCommandHandler(LocalCommandHandler):
-    """LocalCommandHandler plus Tier 1 actions and unified ACTION logging."""
+    """PC command handler; all routing comes from pc_capabilities.REGISTRY."""
 
-    def handle(self, transcript: str, *, source: str = "voice") -> CommandResult:
-        raw = (transcript or "").strip()
-        if not raw:
-            return CommandResult(False)
-
-        # New Tier 1 actions are parsed locally before the base handler so that
-        # e.g. "open website foo" is not mistaken for an app name.
-        website_url = parse_website(raw)
-        if website_url is not None:
-            return self._tier1("open_website", website_url, lambda: _open_url(website_url, website_url))
-
-        scroll = parse_scroll(raw)
-        if scroll is not None:
-            direction, notches = scroll
-            target = f"{direction} {notches}"
-            return self._tier1("scroll", target, lambda: _scroll(direction, notches))
-
-        switch_target = parse_switch(raw)
-        if switch_target is not None:
-            return self._tier1(
-                "switch_window",
-                switch_target,
-                lambda: _switch_window(switch_target),
-            )
-
-        result = super().handle(transcript, source=source)
-        if result.handled:
-            target = _extract_target(result.action, raw)
-            if result.message == CONTROL_BLOCKED_REPLY:
-                outcome = "blocked"
-            elif result.success:
-                outcome = "ok"
-            else:
-                outcome = "failed"
-            _log_action(result.action, target, outcome)
-        return result
-
-    def _tier1(self, name: str, target: str, func) -> CommandResult:
-        if not control_state.is_enabled():
-            log.warning("CONTROL_BLOCKED action=%s", name)
-            _log_action(name, target, "blocked")
-            return CommandResult(True, CONTROL_BLOCKED_REPLY, False, name)
-        try:
-            message, success = func()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("ACTION name=%s target=%r result=error error=%s", name, target, exc)
-            return CommandResult(True, f"{name.replace('_', ' ')} failed: {exc}", False, name)
-        _log_action(name, target, "ok" if success else "failed")
-        return CommandResult(True, message, success, name)
+    pass

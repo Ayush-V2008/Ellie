@@ -19,6 +19,7 @@ import control_state
 import local_commands
 import model_control
 import pc_actions
+import pc_capabilities
 import screen_awareness
 
 _CONTROL_BLOCKED_REPLY = local_commands.CONTROL_BLOCKED_REPLY
@@ -31,6 +32,8 @@ class Capability:
     trigger: str
     gate: str | None = None
     action: str = ""
+    tier: str = ""
+    confirm_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,14 @@ class _ProbeHandler(pc_actions.PCActionCommandHandler):
             return self._blocked(name)
         return local_commands.CommandResult(True, "probe", True, name)
 
+    def _execute_capability(self, capability, payload, phrase, source):
+        if not self._gate_on:
+            return self._blocked(capability.key)
+        return local_commands.CommandResult(True, "probe", True, capability.key)
+
+    def _log_action_event(self, *args, **kwargs):
+        return None
+
 
 def _probe(utterance: str, gate_on: bool) -> local_commands.CommandResult:
     return _ProbeHandler(gate_on).handle(utterance)
@@ -87,29 +98,9 @@ def _probe(utterance: str, gate_on: bool) -> local_commands.CommandResult:
 # Representative trigger phrases probed against the live handler. Each entry is
 # only registered when the actual handler returns a handled result.
 _LOCAL_PROBES: tuple[tuple[str, str, str], ...] = (
-    ("open_app", "open app", "open notepad"),
-    ("close_app", "close app (confirm)", "close notepad"),
-    ("delete_file", "delete file (confirm)", "delete temp.txt"),
-    ("lock_pc", "lock PC (confirm)", "lock pc"),
-    ("shutdown_pc", "shut down PC (confirm)", "shut down the pc"),
-    ("restart_pc", "restart PC (confirm)", "restart the pc"),
-    ("power_saver", "power saver mode", "power saver"),
-    ("battery", "battery status", "battery status"),
-    ("brightness", "brightness up/down/set", "brightness up"),
-    ("volume", "volume up/down/set", "volume up"),
-    ("media", "media controls", "next track"),
-    ("type_text", "type text", "type hello"),
-    ("click_mouse", "mouse click", "click"),
-    ("press_keys", "press keyboard keys", "press enter"),
-    ("screenshot", "take a screenshot", "take a screenshot"),
     ("timer_set", "set a timer", "set timer for 5 minutes"),
     ("timer_cancel", "cancel timer", "cancel timer"),
     ("timer_remaining", "time left on timer", "how much time left"),
-    ("search_google", "search Google", "search google for cats"),
-    ("search_youtube", "search YouTube", "search youtube for cats"),
-    ("open_website", "open a website", "open website github"),
-    ("scroll", "scroll up/down", "scroll down"),
-    ("switch_window", "switch window / alt-tab", "switch to notepad"),
     ("time", "time", "what time is it"),
     ("day", "day", "what day is it"),
     ("date", "date", "what is the date"),
@@ -184,7 +175,30 @@ def _local_capabilities(gates: dict[str, Gate]) -> list[Capability]:
     # Probing must not pollute ACTION logs or emit false CONTROL_BLOCKED warnings.
     original_log_action = pc_actions._log_action
     pc_actions._log_action = lambda *args, **kwargs: None
+    original_capability_log_action = pc_capabilities.log_action
+    pc_capabilities.log_action = lambda *args, **kwargs: None
     try:
+        for spec in pc_capabilities.REGISTRY:
+            sample = spec.phrases[0]
+            off = _probe(sample, gate_on=False)
+            on = _probe(sample, gate_on=True)
+            if not on.handled:
+                continue
+            gated = off.message == _CONTROL_BLOCKED_REPLY and not off.success
+            gate = "pc_control" if gated else None
+            if gate and gate not in gates:
+                continue
+            caps.append(
+                Capability(
+                    key=spec.key,
+                    name=spec.name,
+                    trigger=sample,
+                    gate=gate,
+                    action=on.action or spec.key,
+                    tier=spec.tier,
+                    confirm_text=spec.confirm_text,
+                )
+            )
         for key, name, sample in _LOCAL_PROBES:
             off = _probe(sample, gate_on=False)
             on = _probe(sample, gate_on=True)
@@ -205,6 +219,7 @@ def _local_capabilities(gates: dict[str, Gate]) -> list[Capability]:
             )
     finally:
         pc_actions._log_action = original_log_action
+        pc_capabilities.log_action = original_capability_log_action
     return caps
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import control_state
+import pc_capabilities
 import pc_actions
 from local_commands import CONTROL_BLOCKED_REPLY, StartMenuIndex
 from pc_actions import PCActionCommandHandler
@@ -16,9 +17,14 @@ class PCActionBase(unittest.TestCase):
         self.state_path = Path(self._tmp.name) / "control_state.json"
         self._patch = patch.object(control_state, "STATE_PATH", self.state_path)
         self._patch.start()
+        self._log_patch = patch.object(
+            pc_capabilities, "ACTION_LOG_PATH", Path(self._tmp.name) / "action_log.jsonl"
+        )
+        self._log_patch.start()
         self.handler = PCActionCommandHandler(start_menu=StartMenuIndex(roots=[]))
 
     def tearDown(self):
+        self._log_patch.stop()
         self._patch.stop()
         self._tmp.cleanup()
 
