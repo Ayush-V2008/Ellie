@@ -38,6 +38,7 @@ from typing import Callable, Iterable, Sequence
 
 import config
 import control_state
+import app_resolver
 import pc_capabilities
 
 log = logging.getLogger(__name__)
@@ -712,6 +713,8 @@ class ResolvedApp:
     shortcut: ShortcutEntry | None = None
     score: float = 0.0
     source: str = ""
+    kind: str = ""
+    launch_target: str = ""
 
 
 class LocalCommandHandler:
@@ -791,7 +794,7 @@ class LocalCommandHandler:
         if matched is not None:
             capability, payload = matched
             target = pc_capabilities.target_for(payload)
-            if not self._control_enabled():
+            if capability.tier != pc_capabilities.SAFE and not self._control_enabled():
                 self._log_action_event(
                     raw, capability.key, capability.tier, "blocked", target=target
                 )
@@ -930,7 +933,7 @@ class LocalCommandHandler:
         source: str,
     ) -> CommandResult:
         target = pc_capabilities.target_for(payload)
-        if not self._control_enabled():
+        if capability.tier != pc_capabilities.SAFE and not self._control_enabled():
             self._log_action_event(
                 phrase, capability.key, capability.tier, "blocked", target=target
             )
@@ -1816,7 +1819,7 @@ class LocalCommandHandler:
     def _match_target(text: str, *, close: bool) -> str | None:
         if close:
             patterns = (
-                r"^(?:close|quit|exit|kill)\s+(?:the\s+)?(.+)$",
+                r"^(?:close|quit|exit)\s+(?:the\s+)?(.+)$",
                 r"^shut\s+down\s+(?:the\s+)?(.+)$",
                 r"^shut\s+(?:the\s+)?(.+?)\s+down$",
             )
@@ -1834,6 +1837,20 @@ class LocalCommandHandler:
             if target:
                 return target
         return None
+
+    @staticmethod
+    def _match_kill_target(text: str) -> str | None:
+        match = re.match(
+            r"^(?:kill|force[-\s]*(?:close|quit|kill)|terminate)\s+(?:the\s+)?(.+)$",
+            text,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            return None
+        target = match.group(1).strip().strip(" .,!?:;\"'")
+        target = re.sub(r"\s+(?:app|application|program|window)$", "", target, flags=re.IGNORECASE)
+        target = target.strip().strip(" .,!?:;\"'")
+        return target or None
 
     @staticmethod
     def _match_delete_target(text: str) -> str | None:
@@ -1918,52 +1935,52 @@ class LocalCommandHandler:
         q_norm = normalize_app_name(query)
         if not q_norm:
             return None
+        include_system = not getattr(self.start_menu, "_custom_roots", False)
+        target = app_resolver.resolve(query, self.start_menu, include_system=include_system)
+        if target is not None:
+            shortcut = None
+            if target.app_id or target.path is not None:
+                shortcut = ShortcutEntry(
+                    target.display_name,
+                    normalize_app_name(target.display_name),
+                    _compact(target.display_name),
+                    target.path,
+                    target.source,
+                    target.app_id,
+                )
+            resolved = ResolvedApp(
+                target.display_name,
+                shortcut=shortcut,
+                score=target.score,
+                source=target.source,
+                kind=target.kind,
+                launch_target=target.launch_target,
+            )
+            self._log_app_match(query, resolved, target.score)
+            return resolved
+
+        # Final fallback: known app specs and Whisper mishear aliases.
         alias_key = APP_MISHEAR_ALIASES.get(q_norm)
         if alias_key in COMMON_APPS:
             spec = COMMON_APPS[alias_key]
             resolved = ResolvedApp(spec.display_name, common=spec, score=1.0, source="alias")
             self._log_app_match(query, resolved, 1.0)
             return resolved
-
-        self.start_menu.maybe_refresh()
-        discovered = list(self.start_menu.entries) + self._registry_app_entries()
-        path_entry = self._path_app_entry(query)
-        if path_entry is not None:
-            discovered.append(path_entry)
-
-        # Exact name match always wins at score 1.0, before any fuzzy scoring.
         for key, norms in self._common_norms.items():
             if q_norm in norms:
                 spec = COMMON_APPS[key]
                 resolved = ResolvedApp(spec.display_name, common=spec, score=1.0, source="common")
                 self._log_app_match(query, resolved, 1.0)
                 return resolved
-        for entry in discovered:
-            if entry.normalized == q_norm or _base_app_name(entry.normalized) == q_norm:
-                resolved = ResolvedApp(entry.display_name, shortcut=entry, score=1.0, source=entry.source)
-                self._log_app_match(query, resolved, 1.0)
-                return resolved
-
         best_score = 0.0
         best: ResolvedApp | None = None
-        tie_break = 0
-
-        # Common apps (hardcoded paths + aliases).
         for key, norms in self._common_norms.items():
             spec = COMMON_APPS[key]
             local_best = max(_score_app(q_norm, cand) for cand in norms)
             score = min(1.0, local_best + 0.02) if local_best >= config.HIGH_CONFIDENCE_MATCH else local_best
-            if score > best_score + 1e-9 or (abs(score - best_score) <= 1e-9 and score >= config.HIGH_CONFIDENCE_MATCH and tie_break < 2):
-                best_score, best, tie_break = score, ResolvedApp(spec.display_name, common=spec, score=score, source="common"), 2
-
-        # Discovered apps: Get-StartApps, Start Menu, Desktop, taskbar pinned.
-        for entry in discovered:
-            score = _score_app(q_norm, entry.normalized)
-            if score > best_score + 1e-9 or (abs(score - best_score) <= 1e-9 and score >= config.HIGH_CONFIDENCE_MATCH and tie_break < 1):
-                best_score, best, tie_break = score, ResolvedApp(entry.display_name, shortcut=entry, score=score, source=entry.source), 1
-
+            if score > best_score + 1e-9:
+                best_score, best = score, ResolvedApp(spec.display_name, common=spec, score=score, source="common")
         if best is not None and best_score >= config.HIGH_CONFIDENCE_MATCH:
-            best.score = best_score
             self._log_app_match(query, best, best_score)
             return best
         self._log_app_match(query, None, best_score)
@@ -2086,12 +2103,7 @@ class LocalCommandHandler:
                 except Exception:  # noqa: BLE001
                     log.debug("VRAM acquire hook failed for %s", vram_reason, exc_info=True)
             try:
-                if resolved.common is not None:
-                    handle = self._launch_common(resolved.common)
-                elif resolved.shortcut is not None:
-                    handle = self._launch_shortcut(resolved.shortcut)
-                else:  # pragma: no cover - defensive
-                    raise RuntimeError(f"No launch target for {resolved.display_name}")
+                handle = self._launch_resolved(resolved)
             except Exception:
                 if self._on_vram_released is not None:
                     try:
@@ -2102,13 +2114,47 @@ class LocalCommandHandler:
             self._watch_vram_app(vram_reason, resolved, target, before_pids)
             return self._open_verification(resolved, target, handle, before_pids)
 
-        if resolved.common is not None:
-            handle = self._launch_common(resolved.common)
-        elif resolved.shortcut is not None:
-            handle = self._launch_shortcut(resolved.shortcut)
-        else:  # pragma: no cover - defensive
-            return f"I couldn't find an app called {target}.", False
+        handle = self._launch_resolved(resolved)
         return self._open_verification(resolved, target, handle, before_pids)
+
+    def _launch_resolved(self, resolved: ResolvedApp):
+        if resolved.common is not None:
+            return self._launch_common(resolved.common)
+        shortcut = resolved.shortcut
+        app_id = shortcut.app_id if shortcut is not None else None
+        path = shortcut.path if shortcut is not None else None
+        kind = resolved.kind or app_resolver.WIN32
+        if kind in (app_resolver.PACKAGED, app_resolver.WIN32) and app_id and (
+            path is None or kind == app_resolver.PACKAGED
+        ):
+            subprocess.Popen(
+                ["explorer.exe", f"shell:AppsFolder\\{app_id}"], close_fds=True
+            )
+            return _LAUNCH_REQUESTED
+        if kind == app_resolver.SHELL:
+            target = resolved.launch_target or app_id or ""
+            if not target:
+                raise RuntimeError(f"No shell target for {resolved.display_name}")
+            subprocess.Popen(["explorer.exe", target], close_fds=True)
+            return _LAUNCH_REQUESTED
+        if kind == app_resolver.PROTOCOL:
+            target = resolved.launch_target or app_id or ""
+            if not target:
+                raise RuntimeError(f"No protocol target for {resolved.display_name}")
+            self._startfile(target)
+            return _LAUNCH_REQUESTED
+        if path is not None:
+            self._startfile(str(path))
+            return _LAUNCH_REQUESTED
+        if app_id:
+            subprocess.Popen(
+                ["explorer.exe", f"shell:AppsFolder\\{app_id}"], close_fds=True
+            )
+            return _LAUNCH_REQUESTED
+        if resolved.launch_target:
+            self._startfile(resolved.launch_target)
+            return _LAUNCH_REQUESTED
+        raise RuntimeError(f"No launch target for {resolved.display_name}")
 
     def _open_verification(
         self,
@@ -2120,9 +2166,34 @@ class LocalCommandHandler:
         # Mocked/unknown launch helpers do not expose a real launch signal.
         if handle is not _LAUNCH_REQUESTED and not isinstance(handle, subprocess.Popen):
             return f"Opening {resolved.display_name}.", True
+        if resolved.kind == app_resolver.SHELL:
+            display_norm = normalize_app_name(resolved.display_name)
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                for _hwnd, title, _pid, _cls in self._visible_windows():
+                    title_norm = normalize_app_name(title)
+                    if display_norm and (
+                        title_norm == display_norm or display_norm in title_norm
+                    ):
+                        return f"Opened {resolved.display_name}.", True
+                time.sleep(0.2)
+            return (
+                f"I tried to open {resolved.display_name}, but no window appeared.",
+                False,
+            )
         deadline = time.monotonic() + 8.0
         seen_pids: set[int] = set()
+        display_norm = normalize_app_name(resolved.display_name)
+        title_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(resolved.display_name)
         while time.monotonic() < deadline:
+            for _hwnd, title, _pid, _cls in self._visible_windows():
+                title_norm = normalize_app_name(title)
+                if display_norm and (
+                    title_norm == display_norm
+                    or display_norm in title_norm
+                    or (title_tokens and title_tokens & set(title_norm.split()))
+                ):
+                    return f"Opened {resolved.display_name}.", True
             if psutil is not None:
                 current = self._matching_app_pids(resolved, target)
                 new_pids = current - before_pids
@@ -2361,7 +2432,15 @@ class LocalCommandHandler:
                 pass
         return not any(self._pid_alive(proc) for proc in procs)
 
+    @staticmethod
+    def _is_hwnd_visible(hwnd: int) -> bool:
+        try:
+            return bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+        except Exception:
+            return False
+
     def _close_app(self, target: str) -> tuple[str, bool]:
+        """Graceful close only: WM_CLOSE, wait, verify; never force-kills."""
         if psutil is None:
             return "Closing apps needs the psutil package. Please install requirements.", False
 
@@ -2371,6 +2450,32 @@ class LocalCommandHandler:
         name = resolved.display_name
         protected = self._protected_pids()
         windows = self._visible_windows()
+
+        if resolved.kind == app_resolver.SHELL:
+            display_norm = normalize_app_name(name)
+            matches = [
+                hwnd
+                for hwnd, title, pid, cls in windows
+                if cls not in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+                and (
+                    normalize_app_name(title) == display_norm
+                    or (display_norm and display_norm in normalize_app_name(title))
+                )
+            ]
+            if not matches:
+                return f"{name} isn't open right now.", True
+            for hwnd in matches:
+                self._post_close(hwnd)
+            deadline = time.monotonic() + self._CLOSE_GRACE_SECONDS
+            while time.monotonic() < deadline:
+                if not any(self._is_hwnd_visible(hwnd) for hwnd in matches):
+                    return f"Closed {name}.", True
+                time.sleep(0.1)
+            return (
+                f"I couldn't close {name} gracefully; its window is still open.",
+                False,
+            )
+
         roots: list = []
         hwnds: list[int] = []
         only_explorer = False
@@ -2445,7 +2550,6 @@ class LocalCommandHandler:
             if self._post_close(hwnd):
                 signaled += 1
 
-        # Wait for a graceful exit before forcing anything.
         deadline = time.monotonic() + self._CLOSE_GRACE_SECONDS
         while time.monotonic() < deadline:
             if roots and not any(self._pid_alive(proc) for proc in roots):
@@ -2454,29 +2558,52 @@ class LocalCommandHandler:
                 self._pid_alive(psutil.Process(pid)) for pid in root_pids
             ):
                 return f"Closed {name}.", True
+            if hwnds and signaled and not any(self._is_hwnd_visible(hwnd) for hwnd in hwnds):
+                return f"Closed {name}.", True
             time.sleep(0.1)
 
-        if not signaled and not hwnds:
-            # Background/tray process with no window to close gracefully.
-            pass
-        tree = self._collect_tree(roots, protected) if roots else [
-            psutil.Process(pid) for pid in root_pids if pid not in protected
-        ]
-        if not tree:
-            return f"{name} doesn't seem to be running.", True
-        if not any(self._pid_alive(proc) for proc in tree):
-            return f"Closed {name}.", True
-        forced_ok = self._force_terminate_tree(tree, protected)
-        if forced_ok and not any(self._pid_alive(proc) for proc in tree):
-            return (
-                f"Closed {name} after forcing it to quit because it didn't respond in time. "
-                "If it had unsaved changes, they may not have been saved.",
-                True,
-            )
         return (
-            f"I couldn't close {name}. It may be running as administrator or still waiting on a save prompt.",
+            f"I couldn't close {name} gracefully; it's still running. "
+            f"Say 'kill {target}' if you want me to force it.",
             False,
         )
+
+    def _kill_app(self, target: str) -> tuple[str, bool]:
+        """Force-kill an app's process tree after explicit confirmation."""
+        if psutil is None:
+            return "Killing apps needs the psutil package. Please install requirements.", False
+        resolved = self.resolve_app(target)
+        if resolved is None:
+            return f"I couldn't find an app called {target}.", False
+        if resolved.kind == app_resolver.SHELL:
+            return f"{resolved.display_name} is a shell folder, not an app process; there's nothing to kill.", False
+        name = resolved.display_name
+        protected = self._protected_pids()
+        pids = set(self._matching_app_pids(resolved, target))
+        q_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(name)
+        for _hwnd, title, pid, _cls in self._visible_windows():
+            if pid in protected:
+                continue
+            if self._title_matches(title, q_tokens, resolved.shortcut):
+                pids.add(pid)
+        if not pids:
+            return f"{name} doesn't seem to be running.", True
+        roots = []
+        for pid in pids:
+            try:
+                roots.append(psutil.Process(pid))
+            except Exception:
+                continue
+        tree = self._collect_tree(roots, protected)
+        if not tree:
+            return f"{name} doesn't seem to be running.", True
+        self._force_terminate_tree(tree, protected)
+        if any(self._pid_alive(proc) for proc in tree):
+            return (
+                f"I couldn't kill {name}; it may be running as administrator.",
+                False,
+            )
+        return f"Force-killed {name} and its process tree.", True
 
     @staticmethod
     def _meaningful_tokens(text: str) -> set[str]:

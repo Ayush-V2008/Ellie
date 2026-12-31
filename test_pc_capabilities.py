@@ -81,15 +81,15 @@ class RegistryFlowTests(CapabilityBase):
         self.assertTrue(record["time"])
 
     def test_confirm_tier_asks_once_then_acts_on_yes(self):
-        with patch.object(self.handler, "_close_app", return_value=("Closed Notepad.", True)) as fn:
-            first = self.handler.handle("close notepad")
+        with patch.object(self.handler, "_kill_app", return_value=("Force-killed Notepad.", True)) as fn:
+            first = self.handler.handle("kill notepad")
             fn.assert_not_called()
-            self.assertEqual(first.action, "close_app_confirm")
+            self.assertEqual(first.action, "kill_app_confirm")
             self.assertIn("yes", first.message.lower())
             second = self.handler.handle("yes")
         fn.assert_called_once_with("notepad")
         self.assertTrue(second.success)
-        self.assertEqual(second.action, "close_app")
+        self.assertEqual(second.action, "kill_app")
         self.assertEqual([e["result"] for e in self.entries()], ["confirm_prompt", "ok"])
 
     def test_dangerous_tier_rejects_generic_yes_and_requires_explicit_phrase(self):
@@ -152,12 +152,12 @@ class RegistryFlowTests(CapabilityBase):
 
     def test_gate_off_blocks_and_logs_blocked(self):
         control_state.set_enabled(False, "ui")
-        with patch.object(self.handler, "_open_app") as fn:
-            result = self.handler.handle("open notepad")
+        with patch.object(self.handler, "_shutdown_pc") as fn:
+            result = self.handler.handle("shut down the pc")
         fn.assert_not_called()
         self.assertEqual(result.message, local_commands.CONTROL_BLOCKED_REPLY)
         self.assertEqual(self.entries()[-1]["result"], "blocked")
-        self.assertEqual(self.entries()[-1]["action"], "open_app")
+        self.assertEqual(self.entries()[-1]["action"], "shutdown_pc")
 
     def test_typed_and_voice_sources_reach_same_registry_path(self):
         with patch.object(self.handler, "_volume", return_value=("Volume up.", True)) as fn:
@@ -237,30 +237,57 @@ class DeleteSafetyTests(CapabilityBase):
 
 
 class AppResolutionTests(CapabilityBase):
-    def test_registry_app_entry_resolves_and_launches(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "mytool.exe"
-            exe.write_bytes(b"MZ")
-            entry = ShortcutEntry(
-                "mytool", normalize_app_name("mytool"), _compact("mytool"),
-                path=exe, source="registry",
-            )
-            self.handler._registry_entries_cache = [entry]
-            resolved = self.handler.resolve_app("mytool")
-        self.assertIsNotNone(resolved)
-        self.assertEqual(resolved.source, "registry")
-        self.assertEqual(resolved.shortcut.path, exe)
+    def test_shell_folders_and_voice_aliases_resolve(self):
+        import app_resolver
 
-    def test_path_entry_resolves(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "pathtool.exe"
-            exe.write_bytes(b"MZ")
-            self.handler._registry_entries_cache = []
-            with patch.object(local_commands.shutil, "which", return_value=str(exe)), \
-                 patch.object(local_commands.os, "name", "nt"):
-                resolved = self.handler.resolve_app("pathtool")
-        self.assertIsNotNone(resolved)
-        self.assertEqual(resolved.source, "path")
+        for query, target in (
+            ("recycle bin", "shell:RecycleBinFolder"),
+            ("bin", "shell:RecycleBinFolder"),
+            ("this pc", "shell:MyComputerFolder"),
+            ("downloads", "shell:Downloads"),
+            ("control panel", "shell:ControlPanelFolder"),
+        ):
+            resolved = app_resolver.resolve_shell_folder(query)
+            self.assertIsNotNone(resolved, query)
+            self.assertEqual(resolved.kind, app_resolver.SHELL, query)
+            self.assertEqual(resolved.launch_target, target, query)
+
+    def test_startapps_voice_aliases(self):
+        import app_resolver
+
+        index = StartMenuIndex(
+            roots=[],
+            start_apps_provider=lambda: [
+                ("WhatsApp", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+                ("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            ],
+        )
+        for query in ("whatsapp", "whats app"):
+            hit = app_resolver.resolve(query, index, include_system=False)
+            self.assertIsNotNone(hit, query)
+            self.assertEqual(hit.kind, app_resolver.PACKAGED)
+            self.assertEqual(hit.launch_target, "shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App")
+        settings = app_resolver.resolve("settings", index, include_system=False)
+        self.assertEqual(settings.kind, app_resolver.PACKAGED)
+
+    def test_resolver_order_exact_startapps_wins_over_shell_map(self):
+        import app_resolver
+
+        index = StartMenuIndex(
+            roots=[],
+            start_apps_provider=lambda: [("Settings", "Microsoft.Windows.Settings_8wekyb3d8bbwe!App")],
+        )
+        hit = app_resolver.resolve("settings", index, include_system=False)
+        self.assertEqual(hit.source, "start_apps")
+        self.assertEqual(hit.kind, app_resolver.PACKAGED)
+
+    def test_batch_every_startapps_entry_resolves(self):
+        import app_resolver
+
+        index = StartMenuIndex()
+        total, unresolved = app_resolver.batch_test_start_apps(index)
+        self.assertGreater(total, 100)
+        self.assertEqual(unresolved, [])
 
     def test_open_requires_visible_window_not_just_process(self):
         resolved = self.handler.resolve_app("notepad")
@@ -353,35 +380,38 @@ class CloseAppTests(CapabilityBase):
         self.assertTrue(ok)
         self.assertEqual(message, "Closed Notepad.")
 
-    def test_force_only_after_timeout_and_targets_process_tree(self):
+    def test_close_is_graceful_only_and_never_forces(self):
         root = _FakeProc(100, "notepad.exe", alive=True)
         child = _FakeProc(101, "notepad.exe", alive=True)
         root.children_list.append(child)
-        order = []
-        original_child_terminate = child.terminate
-        original_root_terminate = root.terminate
-
-        def child_term():
-            order.append("child")
-            original_child_terminate()
-
-        def root_term():
-            order.append("root")
-            original_root_terminate()
-
-        child.terminate = child_term
-        root.terminate = root_term
         with (
             patch.object(self.handler, "_iter_processes", return_value=[root]),
             patch.object(self.handler, "_visible_windows", return_value=[(1, "Untitled - Notepad", 100, "Notepad")]),
             patch.object(self.handler, "_post_close", return_value=True),
+            patch.object(self.handler, "_is_hwnd_visible", return_value=True),
             patch.object(local_commands.time, "monotonic", side_effect=[0.0, 0.1, 0.2, 5.0]),
             patch.object(local_commands.time, "sleep"),
+            patch.object(self.handler, "_force_terminate_tree") as force,
         ):
             message, ok = self.handler._close_app("notepad")
+        force.assert_not_called()
+        self.assertFalse(ok)
+        self.assertIn("gracefully", message.lower())
+        self.assertEqual(child.terminated, 0)
+        self.assertEqual(root.terminated, 0)
+
+    def test_kill_app_forces_process_tree(self):
+        root = _FakeProc(100, "notepad.exe", alive=True)
+        child = _FakeProc(101, "notepad.exe", alive=True)
+        root.children_list.append(child)
+        with (
+            patch.object(self.handler, "_matching_app_pids", return_value={100}),
+            patch.object(self.handler, "_visible_windows", return_value=[]),
+            patch.object(local_commands.psutil, "Process", return_value=root),
+        ):
+            message, ok = self.handler._kill_app("notepad")
         self.assertTrue(ok)
-        self.assertIn("forcing", message.lower())
-        self.assertEqual(order, ["child", "root"])
+        self.assertIn("force-killed", message.lower())
         self.assertEqual(child.terminated, 1)
         self.assertEqual(root.terminated, 1)
 

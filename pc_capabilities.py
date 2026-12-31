@@ -217,6 +217,11 @@ def _close(handler, text, flat):
     return (target,) if target is not None else None
 
 
+def _kill(handler, text, flat):
+    target = handler._match_kill_target(text)
+    return (target,) if target is not None else None
+
+
 def _delete(handler, text, flat):
     target = handler._match_delete_target(text)
     return (target,) if target is not None else None
@@ -283,10 +288,12 @@ REGISTRY: tuple[ActionCapability, ...] = (
                      "", ("search google for cats",), _google),
     ActionCapability("delete_permanent", "permanent delete refusal", SAFE, "_refuse_permanent_delete",
                      "", ("permanently delete temp.txt",), _permanent_delete),
-    ActionCapability("close_app", "close app", CONFIRM, "_close_app",
-                     "Close {target} now? It may have unsaved work. Say yes to confirm or no to cancel.",
-                     ("close notepad",), _close, cancel_text="Okay, I'll leave it open."),
-    ActionCapability("delete", "delete file to Recycle Bin", CONFIRM, "_delete_target",
+    ActionCapability("close_app", "close app", SAFE, "_close_app",
+                     "", ("close notepad",), _close),
+    ActionCapability("kill_app", "kill app", CONFIRM, "_kill_app",
+                     "Force-kill {target} and its process tree? Unsaved work may be lost. Say yes to confirm or no to cancel.",
+                     ("kill notepad",), _kill, cancel_text="Okay, I won't force-kill it."),
+    ActionCapability("delete", "delete to Recycle Bin", CONFIRM, "_delete_target",
                      "Move {target} to the Recycle Bin? Say yes to confirm or no to cancel.",
                      ("delete temp.txt",), _delete, cancel_text="Okay, nothing deleted."),
     ActionCapability("open_app", "open app", SAFE, "_open_app",

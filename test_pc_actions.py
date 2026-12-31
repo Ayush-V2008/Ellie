@@ -178,7 +178,7 @@ class Tier1AllowedTests(PCActionBase):
 
 
 class Tier1GateOffTests(PCActionBase):
-    def test_each_tier1_action_blocked_when_off(self):
+    def test_safe_tier_bypasses_control_gate(self):
         cases = [
             ("open notepad", "_open_app", "open_app"),
             ("open website youtube", "_open_url", "open_website"),
@@ -202,28 +202,32 @@ class Tier1GateOffTests(PCActionBase):
                     log_name = "pc_actions"
                 else:
                     target_patch = patch.object(self.handler, attr, return_value=("ok", True))
-                    log_name = "local_commands"
                 with target_patch as fn:
-                    with self.assertLogs(level="WARNING") as logs:
-                        result = self.handler.handle(phrase)
-                fn.assert_not_called()
+                    result = self.handler.handle(phrase)
+                fn.assert_called()
+                self.assertTrue(result.handled and result.success, phrase)
+                self.assertEqual(result.action, action, phrase)
+
+    def test_confirm_and_dangerous_blocked_when_off(self):
+        for phrase, action in (
+            ("delete notes.txt", "delete"),
+            ("kill notepad", "kill_app"),
+            ("shut down the pc", "shutdown_pc"),
+        ):
+            with self.subTest(phrase=phrase):
+                with self.assertLogs(level="WARNING") as logs:
+                    result = self.handler.handle(phrase)
                 self.assertTrue(result.handled, phrase)
                 self.assertFalse(result.success, phrase)
                 self.assertEqual(result.message, CONTROL_BLOCKED_REPLY, phrase)
                 self.assertEqual(result.action, action, phrase)
-                self.assertTrue(
-                    any(
-                        f"CONTROL_BLOCKED action={action}" in line
-                        for line in logs.output
-                    ),
-                    logs.output,
-                )
+                self.assertTrue(any("CONTROL_BLOCKED action=" in line for line in logs.output))
 
     def test_blocked_action_logs_action_entry(self):
         with self.assertLogs("pc_actions", level="INFO") as logs:
-            self.handler.handle("scroll up")
+            self.handler.handle("shut down the pc")
         self.assertTrue(
-            any("ACTION name=scroll" in line and "result=blocked" in line for line in logs.output),
+            any("ACTION name=shutdown_pc" in line and "result=blocked" in line for line in logs.output),
             logs.output,
         )
 

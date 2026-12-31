@@ -86,7 +86,7 @@ class _ProbeHandler(pc_actions.PCActionCommandHandler):
         return local_commands.CommandResult(True, "probe", True, name)
 
     def _execute_capability(self, capability, payload, phrase, source):
-        if not self._gate_on:
+        if capability.tier != pc_capabilities.SAFE and not self._gate_on:
             return self._blocked(capability.key)
         return local_commands.CommandResult(True, "probe", True, capability.key)
 

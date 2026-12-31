@@ -91,18 +91,11 @@ class ControlSwitchTests(PCControlBase):
 class ControlGateTests(PCControlBase):
     def test_all_pc_actions_blocked_when_off(self):
         cases = [
-            ("volume up", "volume", "_volume"),
-            ("brightness up", "brightness", "_brightness"),
-            ("open brave", "open_app", "_open_app"),
-            ("close brave", "close_app", "_close_app"),
+            ("delete notes.txt", "delete", "_delete_target"),
+            ("kill brave", "kill_app", "_kill_app"),
+            ("lock the pc", "lock_pc", "_lock_pc"),
             ("shut down the pc", "shutdown_pc", "_shutdown_pc"),
             ("restart the pc", "restart_pc", "_restart_pc"),
-            ("type hello world", "type", "_type_text"),
-            ("click", "click", "_click"),
-            ("press enter", "keys", "_press_keys"),
-            ("turn on power saver", "power_saver", "_power_saver"),
-            ("take a screenshot", "screenshot", "_screenshot"),
-            ("search google for cats", "search_google", "_search"),
         ]
         for phrase, action, attr in cases:
             with self.subTest(phrase=phrase):
@@ -189,17 +182,9 @@ class DangerousConfirmTests(PCControlBase):
         action.assert_called_once()
         self.assertEqual(result.action, "restart_pc")
 
-    def test_close_app_requires_confirmation_even_when_on(self):
-        first = self.handler.handle("close brave")
-        self.assertEqual(first.action, "close_app_confirm")
+    def test_close_app_is_safe_and_runs_without_confirmation(self):
         with patch.object(self.handler, "_close_app", return_value=("Closed Brave.", True)) as action:
-            cancelled = self.handler.handle("no")
-            action.assert_not_called()
-        self.assertEqual(cancelled.action, "close_app_cancelled")
-
-        self.handler.handle("close brave")
-        with patch.object(self.handler, "_close_app", return_value=("Closed Brave.", True)) as action:
-            result = self.handler.handle("yes")
+            result = self.handler.handle("close brave")
         action.assert_called_once_with("brave")
         self.assertEqual(result.action, "close_app")
         self.assertTrue(result.success)
@@ -229,14 +214,14 @@ class DangerousConfirmTests(PCControlBase):
         self.assertFalse(follow.action == "shutdown_pc")
 
     def test_confirmed_action_blocked_if_control_switched_off_externally(self):
-        self.handler.handle("close brave")
+        self.handler.handle("delete notes.txt")
         control_state.set_enabled(False, "gui")
-        with patch.object(self.handler, "_close_app") as action:
+        with patch.object(self.handler, "_delete_target") as action:
             with self.assertLogs("local_commands", level="WARNING") as logs:
                 result = self.handler.handle("yes")
         action.assert_not_called()
         self.assertEqual(result.message, CONTROL_BLOCKED_REPLY)
-        self.assertTrue(any("CONTROL_BLOCKED action=close_app" in line for line in logs.output))
+        self.assertTrue(any("CONTROL_BLOCKED action=delete" in line for line in logs.output))
 
 
 class StartupAndScreenPeekTests(PCControlBase):

@@ -19,13 +19,15 @@ class CapabilityRegistryTests(unittest.TestCase):
     def test_registry_is_derived_from_actual_handlers_and_parsers(self):
         caps = {cap.key: cap for cap in capabilities.get_capabilities(force=True)}
 
-        # Gated PC actions are recognised by the real probe handler and marked gated.
-        self.assertEqual(caps["open_app"].gate, "pc_control")
+        # Safe actions bypass the PC-control gate; confirm/dangerous stay gated.
+        self.assertIsNone(caps["open_app"].gate)
         self.assertEqual(caps["open_app"].action, "open_app")
-        self.assertEqual(caps["screenshot"].gate, "pc_control")
-        self.assertEqual(caps["scroll"].gate, "pc_control")
-        self.assertEqual(caps["switch_window"].gate, "pc_control")
+        self.assertIsNone(caps["screenshot"].gate)
+        self.assertIsNone(caps["scroll"].gate)
+        self.assertIsNone(caps["switch_window"].gate)
         self.assertEqual(caps["shutdown_pc"].gate, "pc_control")
+        self.assertEqual(caps["kill_app"].gate, "pc_control")
+        self.assertEqual(caps["delete"].gate, "pc_control")
 
         # Ungated local tools.
         self.assertIsNone(caps["time"].gate)
