@@ -81,8 +81,8 @@ const features = [
     number: "08",
     icon: Blocks,
     title: "Find the right app",
-    text: "A systematic resolver for UWP, Win32, and shell apps—backed by 283 automated tests.",
-    tags: ["UWP + Win32", "283 tests"],
+    text: "A systematic resolver for UWP, Win32, and shell apps—backed by 303 automated tests.",
+    tags: ["UWP + Win32", "303 tests"],
   },
 ];
 
