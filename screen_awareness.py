@@ -155,6 +155,10 @@ class ForegroundWindow:
     fullscreen_reason: str = ""
 
 
+_NO_ACTIVE_WINDOW_MESSAGE = "There is no active window to inspect."
+_FULLSCREEN_FALLBACK_WINDOW = ForegroundWindow("", "Full screen")
+
+
 @dataclass(frozen=True)
 class FullscreenDecision:
     fullscreen: bool
@@ -385,7 +389,7 @@ def get_foreground_window() -> ForegroundWindow | None:
     get_window_thread_process_id.restype = wintypes.DWORD
     process_id = wintypes.DWORD()
     if not get_window_thread_process_id(hwnd, ctypes.byref(process_id)) or not process_id.value:
-        raise ScreenAwarenessError("Could not identify the foreground process.")
+        return None
 
     try:
         import psutil
@@ -488,7 +492,7 @@ class ScreenAwarenessWatcher:
         on_observation: Callable[[str, ForegroundWindow], None],
         on_idle_nag: Callable[[ForegroundWindow], None],
         on_error: Callable[[str], None],
-        poll: Callable[[], ForegroundWindow | None] = get_foreground_window,
+        poll: Callable[[], ForegroundWindow | None] | None = None,
         is_busy: Callable[[], bool] | None = None,
         capture_thumb: Callable[[], object] | None = None,
     ) -> None:
@@ -497,7 +501,7 @@ class ScreenAwarenessWatcher:
         self._on_observation = on_observation
         self._on_idle_nag = on_idle_nag
         self._on_error = on_error
-        self._poll = poll
+        self._poll = poll if poll is not None else get_foreground_window
         self._is_busy = is_busy or (lambda: False)
         self._capture_thumb = capture_thumb or capture_screen_thumbnail
         self._enabled = model_control.get_screen_awareness_enabled()
@@ -613,7 +617,7 @@ class ScreenAwarenessWatcher:
         if window is None:
             reason = "no active window"
             self._log_gate("deny", reason, window, mode=mode)
-            return None, "There is no active window to inspect."
+            return None, _NO_ACTIVE_WINDOW_MESSAGE
 
         if for_user:
             bypassed: list[str] = []
@@ -671,7 +675,15 @@ class ScreenAwarenessWatcher:
                 )
             window, message = self._allowed_window(for_user=True)
             if window is None:
-                return None, None, message
+                if message != _NO_ACTIVE_WINDOW_MESSAGE:
+                    return None, None, message
+                window = _FULLSCREEN_FALLBACK_WINDOW
+                self._log_gate(
+                    "allow",
+                    "no active foreground window; full-screen capture fallback",
+                    window,
+                    mode="direct",
+                )
             image = self._capture()
             self._last_capture_at = time.monotonic()
         return window, image, None

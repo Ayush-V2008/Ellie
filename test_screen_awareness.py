@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 import assistant
 import model_control
+import screen_awareness
 from gemini_client import GeminiRequestError
 from screen_awareness import (
     DIFF_THRESHOLD,
@@ -260,10 +261,11 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
         self.assertEqual(image, b"image")
         self.assertIsNone(message)
 
-    def test_own_window_without_previous_non_own_is_no_active_window(self):
+    def test_own_window_without_previous_non_own_falls_back_to_full_screen(self):
         model_control.set_screen_awareness_enabled(True)
+        capture = Mock(return_value=b"image")
         watcher = ScreenAwarenessWatcher(
-            capture=Mock(return_value=b"image"),
+            capture=capture,
             observe=Mock(),
             on_observation=Mock(),
             on_idle_nag=Mock(),
@@ -271,9 +273,10 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
             poll=lambda: ForegroundWindow("ellie.exe", "Ellie orb", is_own=True),
         )
         window, image, message = watcher.capture_for_user()
-        self.assertIsNone(window)
-        self.assertIsNone(image)
-        self.assertIn("no active window", message.lower())
+        self.assertEqual(window.title, "Full screen")
+        self.assertEqual(image, b"image")
+        self.assertIsNone(message)
+        capture.assert_called_once_with()
 
     def test_gate_decision_logs_debug_context(self):
         model_control.set_screen_awareness_enabled(True)
@@ -647,6 +650,54 @@ class ExplicitScreenConsentTests(ScreenAwarenessTestBase):
         capture_thumb.assert_not_called()
         watcher._observe.assert_not_called()
         watcher._on_observation.assert_not_called()
+
+
+class ScreenCaptureFallbackTests(ScreenAwarenessTestBase):
+    def _watcher(self, capture, **kwargs):
+        return ScreenAwarenessWatcher(
+            capture=capture,
+            observe=Mock(),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            **kwargs,
+        )
+
+    def test_zero_foreground_handle_falls_back_to_full_screen_capture(self):
+        model_control.set_screen_awareness_enabled(True)
+        capture = Mock(return_value=b"full screen jpeg")
+        user32 = SimpleNamespace(GetForegroundWindow=Mock(return_value=0))
+        with (
+            patch.object(
+                screen_awareness, "_win32", return_value=(user32, Mock())
+            ),
+            patch.object(screen_awareness, "_screen_is_locked", return_value=False),
+        ):
+            watcher = self._watcher(capture)
+            window, image, message = watcher.capture_for_user()
+
+        self.assertIsNotNone(window)
+        self.assertEqual(window.title, "Full screen")
+        self.assertEqual(image, b"full screen jpeg")
+        self.assertIsNone(message)
+        capture.assert_called_once_with()
+
+    def test_valid_foreign_window_keeps_existing_capture_behavior(self):
+        model_control.set_screen_awareness_enabled(True)
+        foreign = ForegroundWindow("code.exe", "Project - Editor")
+        capture = Mock(return_value=b"window jpeg")
+        with patch.object(
+            screen_awareness, "get_foreground_window", return_value=foreign
+        ):
+            watcher = self._watcher(capture)
+            window, image, message = watcher.capture_for_user()
+
+        self.assertEqual(window, foreign)
+        self.assertEqual(window.process_name, "code.exe")
+        self.assertEqual(window.title, "Project - Editor")
+        self.assertEqual(image, b"window jpeg")
+        self.assertIsNone(message)
+        capture.assert_called_once_with()
 
 
 if __name__ == "__main__":
