@@ -157,6 +157,42 @@ class Stage2SafeActionTests(Stage2IntegrationBase):
         self.assertFalse(result.success)
         self.assertEqual(result.action, "search_engine")
 
+    def test_search_phrasings_route_to_correct_engine(self):
+        cases = (
+            ("search whatsapp on brave", "whatsapp", "brave"),
+            ("search for whatsapp on brave", "whatsapp", "brave"),
+            ("brave search whatsapp", "whatsapp", "brave"),
+            ("search whatsapp on duckduckgo", "whatsapp", "duckduckgo"),
+            ("search whatsapp on google", "whatsapp", "google"),
+            ("search on brave for cats", "cats", "brave"),
+            ("search for cats using ddg", "cats", "duckduckgo"),
+        )
+        for phrase, expected_query, expected_engine in cases:
+            with self.subTest(phrase=phrase):
+                with patch.object(
+                    browser_control,
+                    "search_site",
+                    return_value=("Searching.", True),
+                ) as fn:
+                    result = self.handler.handle(phrase)
+                fn.assert_called_once_with(expected_query, expected_engine)
+                self.assertTrue(result.success)
+                self.assertEqual(result.action, "search_engine")
+
+    def test_search_whatsapp_on_brave_uses_brave_url_not_google(self):
+        with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+            result = self.handler.handle("search whatsapp on brave")
+        self.assertTrue(result.success)
+        open_fn.assert_called_once_with(
+            "https://search.brave.com/search?q=whatsapp", new=2
+        )
+
+    def test_plain_search_query_keeps_legacy_google_route(self):
+        with patch.object(self.handler, "_search", return_value=("Searching Google for whatsapp.", True)) as fn:
+            result = self.handler.handle("search whatsapp")
+        fn.assert_called_once_with("google", "whatsapp")
+        self.assertEqual(result.action, "search_google")
+
 
 class Stage2ConfirmActionTests(Stage2IntegrationBase):
     def setUp(self):

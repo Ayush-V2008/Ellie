@@ -184,21 +184,56 @@ _SCROLL_DIR_NUMBER_RE = re.compile(
     r"^(?:mouse\s+)?scroll\s+(up|down)\s+(\d+)(?:\s+(?:notches?|clicks?))?$",
     re.IGNORECASE,
 )
+_ENGINE_ALIAS = (
+    r"(brave(?:\s+search)?|google(?:\s+search)?|duck\s*duck\s*go|duckduckgo|ddg|"
+    r"default|browser(?:\s+default)?)"
+)
 _ENGINE_SEARCH_PATTERNS = (
+    # search <query> on/with/using <engine>  (also "search for <query> on ...")
+    re.compile(
+        r"^(?:search|find|look\s+up)\s+(?:for\s+)?(?P<query>.+?)\s+"
+        r"(?:on|with|using|via)\s+(?P<engine>" + _ENGINE_ALIAS + r")$",
+        re.IGNORECASE,
+    ),
+    # search [on] <engine> [search] [for] <query>
     re.compile(
         r"^(?:search|find|look\s+up)\s+(?:on\s+|with\s+|using\s+)?"
-        r"(brave|default)(?:\s+search)?\s+(?:for\s+)?(.+)$",
+        r"(?P<engine>" + _ENGINE_ALIAS + r")(?:\s+search)?\s+"
+        r"(?:for\s+)?(?P<query>.+)$",
         re.IGNORECASE,
     ),
+    # <engine> [search] [for] <query>  (non-Google bare forms stay here;
+    # "google <query>" is kept on the legacy search_google path)
     re.compile(
-        r"^(brave)\s+(?:search\s+)?(?:for\s+)?(.+)$",
+        r"^(?P<engine>brave(?:\s+search)?|duck\s*duck\s*go|duckduckgo|ddg|"
+        r"default|browser(?:\s+default)?)\s+(?:search\s+)?(?:for\s+)?(?P<query>.+)$",
         re.IGNORECASE,
     ),
+    # google search [for] <query>
     re.compile(
-        r"^(?:search|find|look\s+up)\s+(.+?)\s+(?:on|with|using)\s+(brave|default)$",
+        r"^(?P<engine>google)\s+search\s+(?:for\s+)?(?P<query>.+)$",
         re.IGNORECASE,
     ),
 )
+_ENGINE_CANONICAL = {
+    "brave": "brave",
+    "brave search": "brave",
+    "google": "google",
+    "google search": "google",
+    "duckduckgo": "duckduckgo",
+    "duck duck go": "duckduckgo",
+    "ddg": "duckduckgo",
+    "default": "default",
+    "browser": "default",
+    "browser default": "default",
+}
+
+
+def _canonical_engine_name(value: str) -> str:
+    key = " ".join(str(value or "").strip().lower().split())
+    if key.startswith("duckduckgo"):
+        return "duckduckgo"
+    return _ENGINE_CANONICAL.get(key, key)
 _MOUSE_CLICK_RE = re.compile(
     r"^(?:click\s+(left|right|middle)(?:\s+mouse)?(?:\s+button)?|"
     r"click\s+(?:mouse\s+)?button\s+(left|right|middle))$",
@@ -253,14 +288,15 @@ def parse_input_scroll(text: str) -> int | None:
 
 
 def parse_engine_search(text: str) -> tuple[str, str] | None:
+    """Return ``(query, canonical_engine)`` for explicit-engine search phrases."""
     cleaned = (text or "").strip().strip(" .!?")
     for pattern in _ENGINE_SEARCH_PATTERNS:
         match = pattern.match(cleaned)
         if not match:
             continue
-        query = match.group(2).strip().strip(" .,!?:;\"'")
+        query = match.group("query").strip().strip(" .,!?:;\"'")
         if query:
-            return query, match.group(1).lower()
+            return query, _canonical_engine_name(match.group("engine"))
     return None
 
 

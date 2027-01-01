@@ -10,6 +10,8 @@ class BrowserControlTests(unittest.TestCase):
             "default": "https://www.google.com/search?q=hello+world",
             "google": "https://www.google.com/search?q=hello+world",
             "brave": "https://search.brave.com/search?q=hello+world",
+            "duckduckgo": "https://duckduckgo.com/?q=hello+world",
+            "ddg": "https://duckduckgo.com/?q=hello+world",
         }
         for engine, url in expected.items():
             with self.subTest(engine=engine):
@@ -22,8 +24,27 @@ class BrowserControlTests(unittest.TestCase):
     def test_search_site_rejects_empty_unknown_engine_and_long_query(self):
         with patch.object(browser_control.webbrowser, "open") as open_fn:
             self.assertFalse(browser_control.search_site("   ")[1])
-            self.assertFalse(browser_control.search_site("cats", "duckduckgo")[1])
+            self.assertFalse(browser_control.search_site("cats", "bing")[1])
             self.assertFalse(browser_control.search_site("x" * 301)[1])
+        open_fn.assert_not_called()
+
+    def test_default_falls_back_to_configured_default_engine(self):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "brave"}):
+            url, error = browser_control.build_search_url("hello world", "default")
+        self.assertEqual(error, "")
+        self.assertEqual(url, "https://search.brave.com/search?q=hello+world")
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "duckduckgo"}):
+            with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+                msg, ok = browser_control.search_site("hello world")
+        self.assertTrue(ok)
+        open_fn.assert_called_once_with("https://duckduckgo.com/?q=hello+world", new=2)
+        self.assertIn("DuckDuckGo", msg)
+
+    def test_launch_browser_rejects_non_http(self):
+        with patch.object(browser_control.webbrowser, "open") as open_fn:
+            for url in ("javascript:alert(1)", "file:///C:/Windows/win.ini"):
+                opened, _reason = browser_control.launch_browser(url)
+                self.assertFalse(opened)
         open_fn.assert_not_called()
 
     def test_search_site_reports_browser_failure(self):
