@@ -17,7 +17,8 @@ type ChatMessage = {
 };
 
 const BYOK_STORAGE_KEY = "ellie_byok_gemini_key";
-const RELEASES_URL = "https://github.com/Ayush-V2008/Ellie/releases";
+const DOWNLOAD_URL =
+  "https://github.com/Ayush-V2008/Ellie/releases/download/v0.1.0/Ellie.zip";
 
 const welcomeMessage: ChatMessage = {
   role: "ellie",
@@ -322,7 +323,7 @@ export function ChatDemo() {
             <p className="text-xs leading-5 text-white/85">{limitMessage}</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <a
-                href={RELEASES_URL}
+                href={DOWNLOAD_URL}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-full bg-acid px-3.5 py-2 text-xs font-semibold text-ink transition hover:bg-[#e6ffac]"

@@ -24,7 +24,7 @@ import { AsciiHeroBg } from "@/components/ascii-hero-bg";
 import { ChatDemo } from "@/components/chat-demo";
 
 const repository = "https://github.com/Ayush-V2008/Ellie";
-const releases = `${repository}/releases`;
+const downloadUrl = `${repository}/releases/download/v0.1.0/Ellie.zip`;
 const profile = "https://github.com/Ayush-V2008";
 
 const features = [
@@ -342,7 +342,10 @@ export default function Home() {
                 </h2>
                 <p className="mt-5 max-w-md text-sm leading-6 text-white/45">
                   Explore the source, see what’s new, and follow along as Ellie grows.
-                  Windows installer / self-install bootstrap coming soon.
+                  Download the Windows bootstrap preview.
+                </p>
+                <p className="mt-3 text-xs text-white/40">
+                  Requires Python 3.13. Run setup.bat after extracting.
                 </p>
               </div>
               <div className="flex flex-wrap gap-3 md:flex-col">
@@ -357,12 +360,12 @@ export default function Home() {
                   <ArrowUpRight size={14} />
                 </a>
                 <a
-                  href={releases}
+                  href={downloadUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center justify-center gap-2 rounded-full border border-white/15 px-5 py-3.5 text-sm font-medium text-white/75 transition hover:border-white/35 hover:text-white"
                 >
-                  Releases
+                  Download Ellie for Windows
                   <ArrowRight size={14} />
                 </a>
               </div>
