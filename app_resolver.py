@@ -65,6 +65,13 @@ def clear_cache() -> None:
     _CACHE_AT.clear()
 
 
+def clear_start_apps_cache() -> None:
+    """Clear only cached Get-StartApps enumerations (explicit refresh)."""
+    for key in ("_start_apps", "_raw_start_apps"):
+        _CACHE.pop(key, None)
+        _CACHE_AT.pop(key, None)
+
+
 def _cache_get(key: str):
     if key not in _CACHE:
         return None
