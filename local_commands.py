@@ -416,51 +416,12 @@ class ShortcutEntry:
 
 
 def _query_start_apps(timeout: float = 15.0) -> list[tuple[str, str]]:
-    """Return (Name, AppID) pairs from PowerShell Get-StartApps (Store/UWP + desktop)."""
-    if os.name != "nt":
-        return []
-    script = (
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-        "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"
-    )
+    """Return (Name, AppID) pairs via the shared cached resolver enumeration."""
     try:
-        proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        return list(app_resolver.query_start_apps())
     except Exception as exc:
         log.warning("Get-StartApps discovery failed: %s", exc)
         return []
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()[:200]
-        log.warning("Get-StartApps discovery failed (exit %s): %s", proc.returncode, detail)
-        return []
-    raw = (proc.stdout or "").lstrip("\ufeff").strip()
-    if not raw:
-        return []
-    try:
-        data = json.loads(raw)
-    except Exception as exc:
-        log.warning("Get-StartApps returned invalid JSON: %s", exc)
-        return []
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        return []
-    apps: list[tuple[str, str]] = []
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        name = " ".join(str(item.get("Name") or "").split())
-        app_id = str(item.get("AppID") or "").strip()
-        if name and app_id:
-            apps.append((name, app_id))
-    return apps
 
 
 class StartMenuIndex:
@@ -737,6 +698,8 @@ class LocalCommandHandler:
         self._pending_close_confirm: str | None = None
         self._pending_delete_confirm: str | None = None
         self._pending_action: tuple | None = None
+        self._pending_kill_snapshot: dict | None = None
+        self._active_kill_pids: tuple[int, ...] | None = None
         self._godot_cache: Path | None = None
         self._godot_searched = False
         self._on_timer_done = on_timer_done
@@ -802,7 +765,7 @@ class LocalCommandHandler:
                 return self._execute_capability(capability, payload, raw, source)
             prompt_text = pc_capabilities.confirm_text_for(capability, payload)
             if capability.key == "kill_app":
-                status, plan_message, _plan_pids, plan_summary = self._kill_candidates(target)
+                status, plan_message, plan_pids, plan_summary = self._kill_candidates(target)
                 if status != "ok":
                     self._log_action_event(
                         raw,
@@ -813,7 +776,13 @@ class LocalCommandHandler:
                         detail=plan_message,
                     )
                     return CommandResult(True, plan_message, status == "none", capability.key)
-                prompt_text += f" Matched: {plan_summary}."
+                self._pending_kill_snapshot = self._make_kill_snapshot(target, plan_pids)
+                tree_text = ", ".join(self._pending_kill_snapshot["tree"]) or plan_summary
+                prompt_text = (
+                    f"Force-kill {target} and its process tree ({tree_text})? "
+                    f"Unsaved work may be lost. Say yes or 'confirm kill {target}' to confirm, "
+                    f"or no to cancel. Matched: {plan_summary}."
+                )
             self._set_pending_action(capability, payload, raw, source)
             self._log_action_event(
                 raw,
@@ -906,7 +875,7 @@ class LocalCommandHandler:
             return None
         capability, payload, phrase, _pending_source = pending
         canonical = pc_capabilities.canonical_control_flat(flat)
-        allowed = (
+        allowed = set(
             pc_capabilities.GENERIC_YES
             if capability.tier == pc_capabilities.CONFIRM
             else {
@@ -914,7 +883,15 @@ class LocalCommandHandler:
                 for phrase_item in capability.confirm_phrases
             }
         )
+        if capability.key == "kill_app" and payload:
+            allowed.add(
+                pc_capabilities.canonical_control_flat(f"confirm kill {payload[0]}")
+            )
         if canonical in allowed:
+            if capability.key == "kill_app":
+                return self._confirm_pending_kill(
+                    capability, payload, phrase, _pending_source
+                )
             self._clear_pending_confirmations()
             return self._execute_capability(capability, payload, phrase, source)
         if canonical in pc_capabilities.GENERIC_NO:
@@ -998,6 +975,53 @@ class LocalCommandHandler:
         return CommandResult(True, message, bool(success), capability.key)
 
 
+    def _confirm_pending_kill(
+        self,
+        capability: "pc_capabilities.ActionCapability",
+        payload: tuple,
+        phrase: str,
+        source: str,
+    ) -> CommandResult:
+        target = str(payload[0]) if payload else ""
+        snapshot = self._pending_kill_snapshot
+        status, message, pids, summary = self._kill_candidates(target)
+        if status != "ok":
+            self._clear_pending_confirmations()
+            self._log_action_event(
+                phrase,
+                capability.key,
+                capability.tier,
+                "failed",
+                target=target,
+                detail=message,
+            )
+            return CommandResult(True, message, status == "none", capability.key)
+        current_pids = tuple(sorted(int(p) for p in pids))
+        if snapshot is not None and current_pids != snapshot.get("pids"):
+            self._pending_kill_snapshot = self._make_kill_snapshot(target, current_pids)
+            self._set_pending_action(capability, payload, phrase, source)
+            self._log_action_event(
+                phrase,
+                capability.key,
+                capability.tier,
+                "confirm_rejected",
+                target=target,
+                detail="matched PIDs changed; re-prompted",
+            )
+            tree_text = ", ".join(self._pending_kill_snapshot["tree"]) or summary
+            return CommandResult(
+                True,
+                f"The processes for {target} changed since I asked ({summary}). Nothing was killed. "
+                f"Force-kill {target} and its process tree ({tree_text})? "
+                f"Say yes or 'confirm kill {target}' to confirm, or no to cancel.",
+                True,
+                f"{capability.key}_confirm",
+            )
+        self._clear_pending_confirmations()
+        if snapshot is not None:
+            self._active_kill_pids = tuple(snapshot.get("pids") or ())
+        return self._execute_capability(capability, payload, phrase, source)
+
     def _clear_pending_confirmations(self) -> None:
         self._pending_action = None
         self._pending_lock_confirm = False
@@ -1005,6 +1029,8 @@ class LocalCommandHandler:
         self._pending_restart_confirm = False
         self._pending_close_confirm = None
         self._pending_delete_confirm = None
+        self._pending_kill_snapshot = None
+        self._active_kill_pids = None
 
     @staticmethod
     def _blocked(action: str) -> CommandResult:
@@ -2002,11 +2028,13 @@ class LocalCommandHandler:
                 continue
             if not pname or proc.pid <= 4 or proc.pid == os.getpid():
                 continue
+            if pname == "applicationframehost.exe":
+                continue
             if patterns and any(fnmatch.fnmatch(pname, pat) for pat in patterns):
                 found.add(proc.pid)
                 continue
             stem = _compact(Path(pname).stem)
-            if any(tok in stem for tok in compact_tokens):
+            if stem in compact_tokens:
                 found.add(proc.pid)
         return found
 
@@ -2059,7 +2087,17 @@ class LocalCommandHandler:
         before_pids = self._matching_app_pids(resolved, target) if psutil is not None else set()
         before_hwnds = set(self._matching_windows_for(resolved, target))
         if before_hwnds:
-            return f"{resolved.display_name} is already running.", True
+            hwnd = self._pick_focus_hwnd(list(before_hwnds))
+            if hwnd is not None and self._focus_window(hwnd):
+                return (
+                    f"{resolved.display_name} is already running. Focused its window.",
+                    True,
+                )
+            return (
+                f"{resolved.display_name} is already running, but I couldn't bring "
+                "its window to the front.",
+                True,
+            )
         handle = None
 
         vram_reason = self._vram_reason_for(target, resolved)
@@ -2088,20 +2126,136 @@ class LocalCommandHandler:
             resolved, target, handle, before_pids, before_hwnds=before_hwnds
         )
 
+    _FRAME_HOST_EXE = "applicationframehost.exe"
+    _SHELL_WINDOW_CLASSES = {
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    }
+    _GENERIC_WINDOW_TOKENS = _GENERIC_VENDOR_WORDS | {
+        "app", "application", "browser", "player", "editor", "manager",
+        "center", "store", "hub", "tool", "helper", "client", "viewer",
+        "reader", "media", "video", "audio", "settings", "control",
+    }
+
+    @staticmethod
+    def _expected_process_patterns(resolved: ResolvedApp) -> tuple[str, ...]:
+        patterns: list[str] = []
+        if resolved.common is not None:
+            patterns.extend(p.lower() for p in resolved.common.process_patterns)
+        shortcut = resolved.shortcut
+        if shortcut is not None and shortcut.path is not None:
+            path_low = str(shortcut.path).lower()
+            if path_low.endswith(".exe"):
+                patterns.append(Path(shortcut.path).name.lower())
+        launch_low = str(resolved.launch_target or "").lower()
+        if launch_low.endswith(".exe"):
+            patterns.append(Path(launch_low).name.lower())
+        return tuple(dict.fromkeys(p for p in patterns if p))
+
+    @classmethod
+    def _is_generic_window_target(cls, display_norm: str) -> bool:
+        tokens = [tok for tok in display_norm.split() if tok]
+        return bool(tokens) and all(tok in cls._GENERIC_WINDOW_TOKENS for tok in tokens)
+
     def _matching_windows_for(self, resolved: ResolvedApp, target: str) -> list[int]:
         display_norm = normalize_app_name(resolved.display_name)
-        tokens = self._meaningful_tokens(target) | self._meaningful_tokens(resolved.display_name)
+        tokens = self._meaningful_tokens(target) | self._meaningful_tokens(
+            resolved.display_name
+        )
         pids = self._matching_app_pids(resolved, target) if psutil is not None else set()
+        patterns = self._expected_process_patterns(resolved)
+        exact_names = {p for p in patterns if "*" not in p and "?" not in p}
+        wildcard_patterns = tuple(p for p in patterns if "*" in p or "?" in p)
+        compact_tokens = {c for c in (_compact(tok) for tok in tokens) if len(c) >= 4}
+        proc_names: dict[int, str] = {}
+        for proc in self._iter_processes():
+            try:
+                proc_names[int(proc.pid)] = (proc.info.get("name") or "").lower()
+            except Exception:
+                continue
+        generic = self._is_generic_window_target(display_norm)
         matches: list[int] = []
         for hwnd, title, pid, cls in self._visible_windows():
-            if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+            if cls in self._SHELL_WINDOW_CLASSES or cls == "ApplicationFrameHost":
+                continue
+            pname = proc_names.get(pid, "")
+            if pname == self._FRAME_HOST_EXE:
+                continue
+            process_match = False
+            if pname:
+                if pname in exact_names:
+                    process_match = True
+                elif wildcard_patterns and any(
+                    fnmatch.fnmatch(pname, pat) for pat in wildcard_patterns
+                ):
+                    process_match = True
+                elif not patterns and pid in pids:
+                    stem = _compact(Path(pname).stem)
+                    process_match = bool(stem and stem in compact_tokens)
+            elif pid in pids and not patterns:
+                process_match = True
+            if process_match:
+                matches.append(hwnd)
+                continue
+            if not display_norm:
                 continue
             title_norm = normalize_app_name(title)
-            if pid in pids or (
-                display_norm and (title_norm == display_norm or display_norm in title_norm)
-            ) or (tokens and tokens & set(title_norm.split())):
+            if not title_norm:
+                continue
+            title_tokens = set(title_norm.split())
+            phrase_match = title_norm == display_norm or (
+                f" {display_norm} " in f" {title_norm} "
+            )
+            full_token_match = bool(tokens) and tokens <= title_tokens
+            if generic:
+                if phrase_match or (
+                    resolved.common is not None and full_token_match
+                ):
+                    matches.append(hwnd)
+            elif phrase_match or full_token_match:
                 matches.append(hwnd)
         return matches
+
+    def _pick_focus_hwnd(self, hwnds: list[int]) -> int | None:
+        ordered = [int(h) for h in hwnds]
+        if not ordered:
+            return None
+        if len(ordered) == 1 or psutil is None:
+            return ordered[0]
+        pid_by_hwnd: dict[int, int] = {}
+        for hwnd, _title, pid, _cls in self._visible_windows():
+            pid_by_hwnd[int(hwnd)] = int(pid)
+        best = ordered[0]
+        best_created = -1.0
+        found_any = False
+        for hwnd in ordered:
+            pid = pid_by_hwnd.get(hwnd)
+            if pid is None:
+                continue
+            try:
+                created = float(psutil.Process(pid).create_time())
+            except Exception:
+                continue
+            found_any = True
+            if created > best_created:
+                best_created = created
+                best = hwnd
+        return best if found_any else ordered[0]
+
+    @staticmethod
+    def _focus_window(hwnd: int) -> bool:
+        if os.name != "nt":
+            return False
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.IsWindow(hwnd):
+                return False
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            return bool(user32.SetForegroundWindow(hwnd))
+        except Exception:
+            return False
 
     def _launch_resolved(self, resolved: ResolvedApp):
         if resolved.common is not None:
@@ -2659,11 +2813,57 @@ class LocalCommandHandler:
             )
         return ("ok", "", all_pids, summary)
 
+    def _kill_tree_snapshot(self, pids: Sequence[int]) -> tuple[str, ...]:
+        labels: dict[int, str] = {}
+        roots = []
+        protected = self._protected_pids()
+        for raw_pid in pids:
+            try:
+                pid = int(raw_pid)
+            except Exception:
+                continue
+            labels[pid] = f"PID {pid}"
+            if psutil is None:
+                continue
+            try:
+                roots.append(psutil.Process(pid))
+            except Exception:
+                continue
+        if roots and psutil is not None:
+            for proc in self._collect_tree(roots, protected):
+                try:
+                    pid = int(proc.pid)
+                except Exception:
+                    continue
+                name = ""
+                try:
+                    name = proc.name()
+                except Exception:
+                    info = getattr(proc, "info", None) or {}
+                    name = info.get("name") or ""
+                labels[pid] = f"{name} (PID {pid})" if name else f"PID {pid}"
+        return tuple(labels[pid] for pid in sorted(labels))
+
+    def _make_kill_snapshot(self, target: str, pids: Sequence[int]) -> dict:
+        return {
+            "target": normalize_app_name(target),
+            "pids": tuple(sorted(int(p) for p in pids)),
+            "tree": self._kill_tree_snapshot(pids),
+        }
+
     def _kill_app(self, target: str) -> tuple[str, bool]:
         """Force-kill an app's process tree after explicit confirmation."""
+        expected_pids = self._active_kill_pids
+        self._active_kill_pids = None
         status, message, pids, _summary = self._kill_candidates(target)
         if status != "ok":
             return message, status == "none"
+        if expected_pids is not None and tuple(sorted(int(p) for p in pids)) != tuple(expected_pids):
+            return (
+                f"The processes for {target} changed before I could kill them; "
+                "nothing was killed. Say the kill command again to re-check.",
+                False,
+            )
         resolved = self.resolve_app(target)
         name = resolved.display_name if resolved is not None else target
         protected = self._protected_pids()

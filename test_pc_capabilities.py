@@ -365,6 +365,7 @@ class AppResolutionTests(CapabilityBase):
             patch.object(self.handler, "resolve_app", return_value=resolved),
             patch.object(self.handler, "_matching_app_pids", return_value=set()),
             patch.object(self.handler, "_matching_windows_for", return_value=[55]),
+            patch.object(self.handler, "_focus_window", return_value=False),
             patch.object(self.handler, "_launch_resolved") as launch,
         ):
             message, ok = self.handler._open_app("settings")
@@ -504,6 +505,192 @@ class CloseAppTests(CapabilityBase):
         self.assertIn("code.exe", summary.lower())
         self.assertIn("runner.exe", summary.lower())
         self.assertIn("multiple", message.lower())
+
+
+class MatchingWindowsTests(CapabilityBase):
+    def test_partial_token_title_does_not_match_unrelated_window(self):
+        resolved = local_commands.ResolvedApp(
+            "Visual Studio Code", common=local_commands.COMMON_APPS["vscode"]
+        )
+        proc = _FakeProc(101, "runner.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "Code Runner", 101, "X")]),
+        ):
+            self.assertEqual(self.handler._matching_windows_for(resolved, "code"), [])
+
+    def test_exact_process_name_matches_window(self):
+        resolved = local_commands.ResolvedApp(
+            "Visual Studio Code", common=local_commands.COMMON_APPS["vscode"]
+        )
+        proc = _FakeProc(100, "code.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "some title", 100, "X")]),
+        ):
+            self.assertEqual(self.handler._matching_windows_for(resolved, "code"), [1])
+
+    def test_application_frame_host_window_is_ignored(self):
+        resolved = local_commands.ResolvedApp("WhatsApp", kind="packaged", launch_target="shell:AppsFolder\\wa")
+        proc = _FakeProc(300, "ApplicationFrameHost.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(self.handler, "_matching_app_pids", return_value={300}),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "WhatsApp", 300, "ApplicationFrameHost")]),
+        ):
+            self.assertEqual(self.handler._matching_windows_for(resolved, "whatsapp"), [])
+
+    def test_generic_app_name_requires_full_token_or_known_spec(self):
+        resolved = local_commands.ResolvedApp("Windows Media Player", kind="win32_exe")
+        proc = _FakeProc(101, "editor.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "Media Editor", 101, "X")]),
+        ):
+            self.assertEqual(self.handler._matching_windows_for(resolved, "windows media player"), [])
+
+    def test_full_phrase_title_still_matches(self):
+        resolved = local_commands.ResolvedApp("Notepad", common=local_commands.COMMON_APPS["notepad"])
+        proc = _FakeProc(101, "other.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_visible_windows", return_value=[(1, "Untitled - Notepad", 101, "X")]),
+        ):
+            self.assertEqual(self.handler._matching_windows_for(resolved, "notepad"), [1])
+
+
+class FocusExistingWindowTests(CapabilityBase):
+    def test_already_running_focuses_existing_window_and_reports_it(self):
+        resolved = local_commands.ResolvedApp("Settings", kind="packaged", launch_target="shell:AppsFolder\\settings")
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_matching_windows_for", return_value=[55]),
+            patch.object(self.handler, "_focus_window", return_value=True) as focus,
+            patch.object(self.handler, "_launch_resolved") as launch,
+        ):
+            message, ok = self.handler._open_app("settings")
+        focus.assert_called_once_with(55)
+        launch.assert_not_called()
+        self.assertTrue(ok)
+        self.assertIn("already running", message.lower())
+        self.assertIn("focused", message.lower())
+
+    def test_focus_failure_is_reported_honestly(self):
+        resolved = local_commands.ResolvedApp("Settings", kind="packaged", launch_target="shell:AppsFolder\\settings")
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_matching_windows_for", return_value=[55]),
+            patch.object(self.handler, "_focus_window", return_value=False),
+            patch.object(self.handler, "_launch_resolved") as launch,
+        ):
+            message, ok = self.handler._open_app("settings")
+        launch.assert_not_called()
+        self.assertTrue(ok)
+        self.assertIn("couldn't bring", message.lower())
+
+    def test_multiple_windows_focus_most_recent_pid(self):
+        windows = [(1, "App", 100, "X"), (2, "App", 200, "X")]
+        times = {100: 10.0, 200: 50.0}
+        with (
+            patch.object(self.handler, "_visible_windows", return_value=windows),
+            patch.object(
+                local_commands.psutil,
+                "Process",
+                side_effect=lambda pid: SimpleNamespace(create_time=lambda: times[pid]),
+            ),
+        ):
+            self.assertEqual(self.handler._pick_focus_hwnd([1, 2]), 2)
+        resolved = local_commands.ResolvedApp("Settings", kind="packaged", launch_target="shell:AppsFolder\\settings")
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_matching_windows_for", return_value=[1, 2]),
+            patch.object(self.handler, "_visible_windows", return_value=windows),
+            patch.object(
+                local_commands.psutil,
+                "Process",
+                side_effect=lambda pid: SimpleNamespace(create_time=lambda: times[pid]),
+            ),
+            patch.object(self.handler, "_focus_window", return_value=True) as focus,
+            patch.object(self.handler, "_launch_resolved") as launch,
+        ):
+            message, ok = self.handler._open_app("settings")
+        focus.assert_called_once_with(2)
+        launch.assert_not_called()
+        self.assertTrue(ok)
+
+
+class KillPidSnapshotTests(CapabilityBase):
+    def test_kill_plan_prompt_includes_tree_and_exact_phrase(self):
+        with (
+            patch.object(
+                self.handler,
+                "_kill_candidates",
+                return_value=("ok", "", [123], "Notepad.exe (PIDs 123)"),
+            ),
+            patch.object(self.handler, "_kill_tree_snapshot", return_value=("notepad.exe (PID 123)",)),
+        ):
+            first = self.handler.handle("kill notepad")
+        self.assertEqual(first.action, "kill_app_confirm")
+        self.assertIn("confirm kill notepad", first.message.lower())
+        self.assertIn("notepad.exe (pid 123)", first.message.lower())
+        self.assertEqual(self.handler._pending_kill_snapshot["pids"], (123,))
+
+    def test_exact_confirm_kill_phrase_acts_after_unchanged_pids(self):
+        with (
+            patch.object(
+                self.handler,
+                "_kill_candidates",
+                return_value=("ok", "", [123], "Notepad.exe (PIDs 123)"),
+            ),
+            patch.object(self.handler, "_kill_tree_snapshot", return_value=("notepad.exe (PID 123)",)),
+            patch.object(self.handler, "_kill_app", return_value=("Force-killed Notepad.", True)) as fn,
+        ):
+            self.handler.handle("kill notepad")
+            result = self.handler.handle("confirm kill notepad")
+        fn.assert_called_once_with("notepad")
+        self.assertTrue(result.success)
+
+    def test_changed_pids_abort_and_reprompt_without_killing(self):
+        candidates = iter(
+            [
+                ("ok", "", [100], "Notepad.exe (PIDs 100)"),
+                ("ok", "", [100, 200], "Notepad.exe (PIDs 100, 200)"),
+                ("ok", "", [100, 200], "Notepad.exe (PIDs 100, 200)"),
+            ]
+        )
+        with (
+            patch.object(self.handler, "_kill_candidates", side_effect=lambda _t: next(candidates)),
+            patch.object(self.handler, "_kill_tree_snapshot", return_value=("notepad.exe (PID 100)",)),
+            patch.object(self.handler, "_kill_app", return_value=("Force-killed Notepad.", True)) as fn,
+        ):
+            self.handler.handle("kill notepad")
+            second = self.handler.handle("yes")
+            fn.assert_not_called()
+            self.assertEqual(second.action, "kill_app_confirm")
+            self.assertIn("changed", second.message.lower())
+            self.assertIn("nothing was killed", second.message.lower())
+            self.assertIn("confirm kill notepad", second.message.lower())
+            self.assertEqual(self.handler._pending_kill_snapshot["pids"], (100, 200))
+            third = self.handler.handle("confirm kill notepad")
+        fn.assert_called_once_with("notepad")
+        self.assertTrue(third.success)
+
+
+class StartAppsDedupTests(unittest.TestCase):
+    def test_local_start_apps_uses_resolver_cache(self):
+        with patch.object(
+            local_commands.app_resolver,
+            "query_start_apps",
+            return_value=[("Notepad", "notepad.exe")],
+        ) as provider:
+            result = local_commands._query_start_apps()
+        provider.assert_called_once_with()
+        self.assertEqual(result, [("Notepad", "notepad.exe")])
 
 
 class VoiceSwitchChatTests(unittest.TestCase):
