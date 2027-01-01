@@ -32,10 +32,13 @@ import art_generator
 import art_registry
 import ascii_art
 import chat_history
+import command_builder
 import config
 import control_state
+import kali_bridge
 import model_control
 import pc_actions
+import pc_capabilities
 import popup_debug
 from audio import AudioListener
 from gemini_client import GeminiChat, GeminiError, GeminiNotConfiguredError
@@ -93,6 +96,81 @@ def is_dismiss_phrase(text: str) -> bool:
     if not cleaned:
         return False
     return cleaned in _DISMISS_EXACT or bool(_DISMISS_RE.match(cleaned))
+
+
+_KALI_CONFIRM_YES = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "confirm",
+        "confirm run",
+        "confirm run it",
+        "run it",
+        "do it",
+        "go ahead",
+        "ok",
+        "okay",
+    }
+)
+_KALI_CONFIRM_NO = frozenset(
+    {
+        "no",
+        "nope",
+        "nah",
+        "cancel",
+        "cancel run",
+        "abort",
+        "stop",
+        "never mind",
+        "nevermind",
+        "dont",
+        "do not",
+    }
+)
+
+
+def _canonical_command_confirmation(text: str) -> str:
+    cleaned = (text or "").lower().replace("\u2019", "'")
+    cleaned = re.sub(r"[^a-z0-9\s']+", " ", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+    cleaned = re.sub(r"^(?:(?:hey|ok|okay)\s+)?(?:ellie\s+)?", "", cleaned).strip()
+    cleaned = re.sub(r"^please\s+", "", cleaned).strip()
+    return cleaned
+
+
+def _summarize_kali_result(command: str, result) -> str:
+    if not isinstance(result, dict):
+        return "I couldn't run that command."
+    if result.get("requires_confirmation"):
+        return str(result.get("preview") or kali_bridge.preview_text(command))
+    if not result.get("executed"):
+        reason = str(result.get("reason") or "the command did not run").strip().rstrip(".")
+        return f"I couldn't run that: {reason}."
+
+    def _clip(value: str, limit: int = 600) -> str:
+        flat = " ".join(str(value or "").split())
+        if len(flat) <= limit:
+            return flat
+        return flat[:limit].rstrip() + "..."
+
+    stdout = str(result.get("stdout") or "")
+    stderr = str(result.get("stderr") or "")
+    if result.get("timed_out"):
+        partial = _clip(stdout)
+        if partial:
+            return f"'{command}' timed out. Partial output: {partial}"
+        return f"'{command}' timed out with no output."
+    returncode = result.get("returncode")
+    if returncode == 0:
+        output = _clip(stdout)
+        if output:
+            return f"Ran '{command}'. Output: {output}"
+        return f"Ran '{command}'. It finished with no output."
+    detail = _clip(stderr or stdout) or "no output"
+    return f"'{command}' failed with exit code {returncode}: {detail}"
 
 
 _VISION_PATTERNS = (
@@ -361,6 +439,7 @@ class EllieAssistant:
             is_busy=self._is_screen_peek_busy,
         )
         self.command_handler: LocalCommandHandler | None = None
+        self._pending_kali_command: dict | None = None
         self.listener: AudioListener | None = None
         self._art_visible = False
         self._art_pinned = False
@@ -864,6 +943,94 @@ class EllieAssistant:
             on_vram_needed=getattr(tts, "acquire_vram", None),
             on_vram_released=getattr(tts, "release_vram", None),
         )
+
+    # ------------------------------------------------------ Kali command bridge
+    def _maybe_handle_kali_command(self, text: str, *, source: str = "voice") -> str | None:
+        """Handle safe/confirm/recon command requests; returns a reply or None.
+
+        Confirm-tier commands are only previewed here and remembered in
+        ``_pending_kali_command``; they execute on the next explicit
+        yes / "confirm run".  Dangerous requests are refused by the builder.
+        """
+        pending = getattr(self, "_pending_kali_command", None)
+        if pending is not None:
+            flat = _canonical_command_confirmation(text)
+            if flat in _KALI_CONFIRM_YES:
+                self._pending_kali_command = None
+                command = str(pending.get("command") or "")
+                tier = str(pending.get("tier") or command_builder.CONFIRM)
+                target = str(pending.get("target") or "")
+                pc_capabilities.log_action(
+                    str(pending.get("request") or command),
+                    "kali_command",
+                    tier,
+                    "confirmed",
+                    target=target,
+                    detail=command,
+                )
+                try:
+                    result = kali_bridge.run_command(command, tier, target, confirmed=True)
+                except Exception as exc:  # noqa: BLE001 - never crash Ellie
+                    log.exception("Kali command execution failed")
+                    return f"I couldn't run that: {exc}"
+                return _summarize_kali_result(command, result)
+            if flat in _KALI_CONFIRM_NO:
+                self._pending_kali_command = None
+                command = str(pending.get("command") or "")
+                target = str(pending.get("target") or "")
+                pc_capabilities.log_action(
+                    str(pending.get("request") or command),
+                    "kali_command",
+                    str(pending.get("tier") or command_builder.CONFIRM),
+                    "cancelled",
+                    target=target,
+                    detail=command,
+                )
+                return "Cancelled. I didn't run anything."
+            # Any other utterance clears the stale approval so it can never fire
+            # later by accident.
+            self._pending_kali_command = None
+
+        if not command_builder.is_command_request(text):
+            return None
+        try:
+            built = command_builder.build_command(text)
+        except Exception as exc:  # noqa: BLE001 - builder must not crash Ellie
+            log.exception("Command builder failed")
+            return f"I couldn't build a safe command: {exc}"
+
+        command = str(built.get("command") or "")
+        tier = str(built.get("tier") or command_builder.SAFE)
+        target = str(built.get("target") or "")
+        if not built.get("allowed"):
+            reason = str(built.get("reason") or "that request isn't allowed").rstrip(".")
+            if tier == command_builder.DANGEROUS:
+                return f"I won't run that: {reason}."
+            return f"I can't run that: {reason}."
+
+        if tier == command_builder.SAFE:
+            pc_capabilities.log_action(
+                text, "kali_command", tier, "started", target=target, detail=command
+            )
+            try:
+                result = kali_bridge.run_command(command, tier, target)
+            except Exception as exc:  # noqa: BLE001 - never crash Ellie
+                log.exception("Kali command execution failed")
+                return f"I couldn't run that: {exc}"
+            return _summarize_kali_result(command, result)
+
+        # Confirm tier (or anything non-safe): preview only until confirmation.
+        self._pending_kali_command = {
+            "request": text,
+            "command": command,
+            "tier": tier,
+            "target": target,
+            "source": source,
+        }
+        pc_capabilities.log_action(
+            text, "kali_command", tier, "confirm_prompt", target=target, detail=command
+        )
+        return kali_bridge.preview_text(command)
 
     # ------------------------------------------------------------ content window
     def _art_lock(self) -> threading.Lock:
@@ -2246,6 +2413,17 @@ class EllieAssistant:
             self._log_chat_exchange(text, praise_reply, source)
             print(f"Ellie (art): {praise_reply}")
             self._speak_reply(praise_reply, gen)
+            return
+
+        # ---- KALI COMMAND BUILDER (safe auto-run / confirm / block) ----------
+        kali_reply = self._maybe_handle_kali_command(text, source=source)
+        if kali_reply is not None:
+            if gen != self._current_gen() or self._shutdown.is_set():
+                return
+            self.hud.set_reply(kali_reply)
+            self._log_chat_exchange(text, kali_reply, source)
+            print(f"Ellie (kali): {kali_reply}")
+            self._speak_reply(kali_reply, gen)
             return
 
         # ---- DISMISS PHRASES: end follow-up immediately ----------------------
