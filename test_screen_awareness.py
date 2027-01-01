@@ -1,9 +1,11 @@
 import io
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
@@ -544,6 +546,107 @@ class ScreenAwarenessCaptureTests(ScreenAwarenessTestBase):
 
         instance.hud.is_transcript_review_open = True
         self.assertTrue(instance._is_screen_peek_busy())
+
+
+class ExplicitScreenConsentTests(ScreenAwarenessTestBase):
+    def _make_watcher(self, *, enabled):
+        model_control.set_screen_awareness_enabled(enabled)
+        window = ForegroundWindow("brave.exe", "Brave")
+        capture = Mock(return_value=b"jpeg bytes")
+        watcher = ScreenAwarenessWatcher(
+            capture=capture,
+            observe=Mock(return_value="An observation."),
+            on_observation=Mock(),
+            on_idle_nag=Mock(),
+            on_error=Mock(),
+            poll=lambda: window,
+        )
+        return watcher, capture
+
+    def _make_assistant(self, watcher, reply="I see a browser open."):
+        instance = object.__new__(assistant.EllieAssistant)
+        instance._gen_lock = threading.Lock()
+        instance._generation = 1
+        instance._shutdown = threading.Event()
+        instance.hud = Mock()
+        instance.memory = SimpleNamespace(
+            handle_command=Mock(return_value=(False, "")), record_turn=Mock()
+        )
+        instance._maybe_handle_art_praise = Mock(return_value=None)
+        instance._last_local_feeling_question = False
+        instance.screen_awareness = watcher
+        instance._screen_vision_lock = threading.Lock()
+        instance.chat = SimpleNamespace(
+            chat_with_image=Mock(return_value=reply)
+        )
+        instance._log_chat_exchange = Mock()
+        instance._speak_reply = Mock()
+        instance.listener = None
+        return instance
+
+    def test_explicit_screen_command_when_off_uses_one_shot_consent_and_captures(self):
+        watcher, capture = self._make_watcher(enabled=False)
+        instance = self._make_assistant(watcher)
+        with (
+            patch.object(assistant.popup_debug, "set_context"),
+            patch.object(assistant.popup_debug, "event"),
+            patch("builtins.print"),
+        ):
+            instance._process_utterance(
+                1, None, typed_text="what's on my screen"
+            )
+
+        capture.assert_called_once_with()
+        instance.chat.chat_with_image.assert_called_once()
+        args, kwargs = instance.chat.chat_with_image.call_args
+        self.assertEqual(args[0], "what's on my screen")
+        self.assertEqual(args[1], b"jpeg bytes")
+        self.assertEqual(kwargs.get("window_title"), "Brave")
+        spoken = instance._speak_reply.call_args.args[0]
+        self.assertIn("Turning screen awareness on", spoken)
+        self.assertIn("looking now", spoken.lower())
+        self.assertIn("I see a browser open.", spoken)
+        # One-shot consent never flips persistent awareness or proactive monitoring on.
+        self.assertFalse(watcher.enabled)
+        self.assertFalse(model_control.get_screen_awareness_enabled())
+
+    def test_explicit_screen_command_when_on_captures_without_off_prefix(self):
+        watcher, capture = self._make_watcher(enabled=True)
+        instance = self._make_assistant(watcher, reply="Just your editor.")
+        with (
+            patch.object(assistant.popup_debug, "set_context"),
+            patch.object(assistant.popup_debug, "event"),
+            patch("builtins.print"),
+        ):
+            instance._process_utterance(
+                1, None, typed_text="look at the screen"
+            )
+
+        capture.assert_called_once_with()
+        instance.chat.chat_with_image.assert_called_once()
+        self.assertEqual(
+            instance._speak_reply.call_args.args[0], "Just your editor."
+        )
+        self.assertTrue(watcher.enabled)
+        self.assertTrue(model_control.get_screen_awareness_enabled())
+
+    def test_non_explicit_and_proactive_paths_stay_blocked_when_off(self):
+        watcher, capture = self._make_watcher(enabled=False)
+        capture_thumb = Mock(return_value="thumb")
+        watcher._capture_thumb = capture_thumb
+        window = ForegroundWindow("brave.exe", "Brave")
+
+        window_result = watcher.capture_for_user()
+
+        self.assertEqual(window_result[:2], (None, None))
+        self.assertIn("off", window_result[2].lower())
+        watcher._tick(0.0, window)
+        watcher._handle_change(window, 1.0)
+
+        capture.assert_not_called()
+        capture_thumb.assert_not_called()
+        watcher._observe.assert_not_called()
+        watcher._on_observation.assert_not_called()
 
 
 if __name__ == "__main__":

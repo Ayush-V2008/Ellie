@@ -654,14 +654,21 @@ class ScreenAwarenessWatcher:
         window = self._current_window()
         return self._evaluate_window(window, for_user=for_user)
 
-    def capture_for_user(self) -> tuple[ForegroundWindow | None, bytes | None, str | None]:
-        if not self.enabled:
+    def capture_for_user(
+        self, *, consent: bool = False
+    ) -> tuple[ForegroundWindow | None, bytes | None, str | None]:
+        if not self.enabled and not consent:
             self._log_gate("deny", "screen awareness is off", None, mode="direct")
             return None, None, "Screen awareness is off. Turn it on in Ellie's control panel first."
         with self._capture_lock:
-            if not self.enabled:
+            if not self.enabled and not consent:
                 self._log_gate("deny", "screen awareness was turned off", None, mode="direct")
                 return None, None, "Screen awareness is off. No screenshot was taken."
+            if consent and not self.enabled:
+                log.info(
+                    "SCREEN_ONESHOT_CONSENT (explicit user screen request; "
+                    "screen awareness stays off for proactive monitoring)."
+                )
             window, message = self._allowed_window(for_user=True)
             if window is None:
                 return None, None, message

@@ -2321,8 +2321,11 @@ class EllieAssistant:
         # ---- SCREEN VISION (explicit request, in-memory JPEG only) ------------
         if is_screen_vision_query(text):
             log.info("VISION_TRIGGER (generation=%s).", gen)
+            one_shot_consent = not self.screen_awareness.enabled
             try:
-                window, image_bytes, gate_message = self.screen_awareness.capture_for_user()
+                window, image_bytes, gate_message = self.screen_awareness.capture_for_user(
+                    consent=one_shot_consent
+                )
             except Exception as exc:
                 log.error("VISION_CAPTURE_ERROR (generation=%s): %s", gen, exc)
                 if isinstance(exc, GeminiError):
@@ -2341,7 +2344,7 @@ class EllieAssistant:
                 self._log_chat_exchange(text, msg, source)
                 self._speak_reply(msg, gen)
                 return
-            if not self.screen_awareness.enabled:
+            if not self.screen_awareness.enabled and not one_shot_consent:
                 msg = "Screen awareness was turned off, so I discarded that screenshot."
                 self.hud.set_reply(msg)
                 self._log_chat_exchange(text, msg, source)
@@ -2357,6 +2360,11 @@ class EllieAssistant:
                         image_bytes,
                         mime_type="image/jpeg",
                         window_title=window.title,
+                    )
+                if one_shot_consent:
+                    reply = (
+                        "Turning screen awareness on for this look; looking now. "
+                        f"{reply}"
                     )
                 self.screen_awareness.report_success()
                 log.info("VISION_REPLY_OK (chars=%d, generation=%s).", len(reply), gen)
