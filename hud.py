@@ -186,6 +186,7 @@ class HUD:
         self._voice_status = "Voice: XTTS"
         self._transcript = WELCOME_TRANSCRIPT
         self._reply = WELCOME_REPLY
+        self._last_action = ""
         self._countdown_end = 0.0
         self._countdown_total = 0.0
         self._countdown_detail = ""
@@ -257,6 +258,12 @@ class HUD:
 
     def set_reply(self, text: str) -> None:
         self._queue.put(("reply", text, ""))
+
+    def set_last_action(self, text: str) -> None:
+        """Record the last handled action for the status detail line."""
+        value = " ".join(str(text or "").split())[:160]
+        self._last_action = value
+        self._queue.put(("last_action", value, ""))
 
     def show(self, reason: str = "other") -> None:
         try:
@@ -344,6 +351,9 @@ class HUD:
 
     def _format_status_detail(self) -> str:
         detail = self._status_detail or ""
+        last_action = getattr(self, "_last_action", "")
+        if last_action:
+            detail = f"{detail} | Last action: {last_action}" if detail else f"Last action: {last_action}"
         if not detail:
             return self._voice_status
         if self._voice_status in detail:
@@ -428,6 +438,15 @@ class HUD:
                 elif kind == "reply":
                     self._reply = value or "…"
                     self._send_renderer({"type": "reply", "text": self._reply})
+                elif kind == "last_action":
+                    self._last_action = value or ""
+                    self._send_renderer(
+                        {
+                            "type": "status",
+                            "status": self._current_state,
+                            "detail": self._format_status_detail(),
+                        }
+                    )
                 elif kind == "visibility":
                     self._apply_visibility(bool(value), extra or "other")
                 elif kind == "anchor":

@@ -162,6 +162,115 @@ def parse_switch(text: str) -> str | None:
     return None
 
 
+_MOVE_MOUSE_RE = re.compile(
+    r"^(?:move|put)\s+(?:the\s+)?(?:mouse|cursor|pointer)\s+(?:to\s+)?"
+    r"(-?\d+)\s*(?:,|\s)\s*(-?\d+)$",
+    re.IGNORECASE,
+)
+_OPEN_SITE_RE = re.compile(r"^open\s+(?:the\s+)?site\s+(.+)$", re.IGNORECASE)
+_TERMINAL_TYPE_RE = re.compile(
+    r"^(?:type|enter|write)\s+(.+?)\s+in\s+"
+    r"(cmd|cmd\.exe|command\s+prompt|powershell|powershell\.exe|power\s+shell)$",
+    re.IGNORECASE,
+)
+_HOTKEY_RE = re.compile(
+    r"^(?:press\s+)?hotkey\s+(.+)$|^press\s+(.+?)\s+hotkey$", re.IGNORECASE
+)
+_SCROLL_NUMBER_RE = re.compile(
+    r"^(?:mouse\s+)?scroll\s+(?:by\s+)?([+-]?\d+)(?:\s+(?:notches?|clicks?))?$",
+    re.IGNORECASE,
+)
+_SCROLL_DIR_NUMBER_RE = re.compile(
+    r"^(?:mouse\s+)?scroll\s+(up|down)\s+(\d+)(?:\s+(?:notches?|clicks?))?$",
+    re.IGNORECASE,
+)
+_ENGINE_SEARCH_PATTERNS = (
+    re.compile(
+        r"^(?:search|find|look\s+up)\s+(?:on\s+|with\s+|using\s+)?"
+        r"(brave|default)(?:\s+search)?\s+(?:for\s+)?(.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(brave)\s+(?:search\s+)?(?:for\s+)?(.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:search|find|look\s+up)\s+(.+?)\s+(?:on|with|using)\s+(brave|default)$",
+        re.IGNORECASE,
+    ),
+)
+_MOUSE_CLICK_RE = re.compile(
+    r"^(?:click\s+(left|right|middle)(?:\s+mouse)?(?:\s+button)?|"
+    r"click\s+(?:mouse\s+)?button\s+(left|right|middle))$",
+    re.IGNORECASE,
+)
+
+
+def parse_move_mouse(text: str) -> tuple[int, int] | None:
+    match = _MOVE_MOUSE_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def parse_open_site(text: str) -> str | None:
+    match = _OPEN_SITE_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    target = match.group(1).strip().strip(" .,!?:;\"'")
+    return target or None
+
+
+def parse_terminal_type(text: str) -> tuple[str, str] | None:
+    match = _TERMINAL_TYPE_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    command = match.group(1).strip()
+    target = " ".join(match.group(2).strip().lower().split())
+    if not command or not target:
+        return None
+    return command, target
+
+
+def parse_hotkey(text: str) -> str | None:
+    match = _HOTKEY_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    combo = (match.group(1) or match.group(2) or "").strip()
+    return combo or None
+
+
+def parse_input_scroll(text: str) -> int | None:
+    cleaned = (text or "").strip().strip(" .!?")
+    match = _SCROLL_DIR_NUMBER_RE.match(cleaned)
+    if match:
+        amount = int(match.group(2))
+        return amount if match.group(1).lower() == "up" else -amount
+    match = _SCROLL_NUMBER_RE.match(cleaned)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def parse_engine_search(text: str) -> tuple[str, str] | None:
+    cleaned = (text or "").strip().strip(" .!?")
+    for pattern in _ENGINE_SEARCH_PATTERNS:
+        match = pattern.match(cleaned)
+        if not match:
+            continue
+        query = match.group(2).strip().strip(" .,!?:;\"'")
+        if query:
+            return query, match.group(1).lower()
+    return None
+
+
+def parse_mouse_click(text: str) -> str | None:
+    match = _MOUSE_CLICK_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    return (match.group(1) or match.group(2)).lower()
+
+
 def _log_action(name: str, target: str, result: str) -> None:
     log.info("ACTION name=%s target=%r result=%s", name, target, result)
 

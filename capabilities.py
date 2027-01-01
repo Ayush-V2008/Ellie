@@ -353,26 +353,24 @@ def prompt_section() -> str:
     gates = get_gates()
     caps = get_capabilities()
     lines: list[str] = [
-        "CAPABILITIES (live local tools; only these do real PC/device actions):"
+        "CAPABILITIES (live tools):"
     ]
     for key, gate in gates.items():
         state = "ON" if _gate_is_enabled(key) else "OFF"
         lines.append(
-            f'{gate.name} gate={state} (user must say exactly "{gate.enable_phrase}" to enable; '
-            f'"{gate.disable_phrase}" to disable).'
+            f'{gate.name} gate={state} (user must say exactly "{gate.enable_phrase}" to enable).'
         )
     grouped = {key: [cap for cap in caps if cap.gate == key] for key in gates}
     ungated = [cap for cap in caps if cap.gate is None]
     for key, gate in gates.items():
         group = grouped.get(key) or []
         if group:
-            lines.append(f"Needs {gate.name} gate: {_format_group(group)}.")
+            lines.append(f"Needs {gate.name}: {_format_group(group)}.")
     if ungated:
-        lines.append(f"No gate needed: {_format_group(ungated)}.")
+        lines.append(f"Ungated: {_format_group(ungated)}.")
     lines.append(
-        'Can-you X rules: listed + gate ON/not needed -> yes + exact quoted trigger phrase to say '
-        '(substitute his target); listed + gate OFF -> say it is off + tell him to say the exact '
-        'quoted enable phrase (never invent a different enable phrase); not listed -> plain no, '
-        "never promise. Ordinary chat is exempt; never claim a PC action local code didn't run."
+        'Can-you X rules: listed + gate ON/not needed -> yes + exact quoted trigger phrase; '
+        'listed + gate OFF -> say it is off + tell him to say the exact quoted enable phrase; '
+        "not listed -> plain no, never promise. Ordinary chat exempt; never claim an unrun action."
     )
     return "\n".join(lines)

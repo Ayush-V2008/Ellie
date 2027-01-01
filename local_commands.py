@@ -811,6 +811,45 @@ class LocalCommandHandler:
                     raw, capability.key, capability.tier, "blocked", target=target
                 )
                 return self._blocked(capability.key)
+            if capability.key == "terminal_type" and payload:
+                import terminal_control
+
+                danger_reason = terminal_control.dangerous_reason(payload[0])
+                if danger_reason:
+                    self._log_action_event(
+                        raw,
+                        capability.key,
+                        pc_capabilities.DANGEROUS,
+                        "refused",
+                        target=target,
+                        detail=danger_reason,
+                    )
+                    return CommandResult(
+                        True,
+                        "I won't type that command: it matches my dangerous blocklist "
+                        f"({danger_reason}).",
+                        False,
+                        "terminal_type_refused",
+                    )
+            if capability.key == "hotkey" and payload:
+                import input_control
+
+                normalized, hotkey_error = input_control.normalize_hotkey(payload[0])
+                if normalized is None:
+                    self._log_action_event(
+                        raw,
+                        capability.key,
+                        pc_capabilities.DANGEROUS,
+                        "refused",
+                        target=target,
+                        detail=hotkey_error,
+                    )
+                    return CommandResult(
+                        True,
+                        f"I won't press that hotkey: {hotkey_error}",
+                        False,
+                        "hotkey_refused",
+                    )
             if capability.tier == pc_capabilities.SAFE:
                 return self._execute_capability(capability, payload, raw, source)
             prompt_text = pc_capabilities.confirm_text_for(capability, payload)

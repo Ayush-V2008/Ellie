@@ -238,11 +238,66 @@ def _open(handler, text, flat):
     return (target,) if target is not None else None
 
 
+def _move_mouse(handler, text, flat):
+    import pc_actions
+
+    parsed = pc_actions.parse_move_mouse(text)
+    return parsed if parsed is not None else None
+
+
+def _open_site(handler, text, flat):
+    import pc_actions
+
+    url = pc_actions.parse_open_site(text)
+    return (url,) if url is not None else None
+
+
+def _terminal_type(handler, text, flat):
+    import pc_actions
+
+    parsed = pc_actions.parse_terminal_type(text)
+    return parsed if parsed is not None else None
+
+
+def _hotkey(handler, text, flat):
+    import pc_actions
+
+    combo = pc_actions.parse_hotkey(text)
+    return (combo,) if combo is not None else None
+
+
+def _input_scroll(handler, text, flat):
+    import pc_actions
+
+    amount = pc_actions.parse_input_scroll(text)
+    return (amount,) if amount is not None else None
+
+
+def _engine_search(handler, text, flat):
+    import pc_actions
+
+    parsed = pc_actions.parse_engine_search(text)
+    return parsed if parsed is not None else None
+
+
+def _mouse_click(handler, text, flat):
+    import pc_actions
+
+    button = pc_actions.parse_mouse_click(text)
+    return (button,) if button is not None else None
+
+
 REGISTRY: tuple[ActionCapability, ...] = (
     ActionCapability("refresh_apps", "refresh apps", SAFE, "_refresh_apps",
                      "", ("refresh apps", "reload apps"), _refresh_apps),
+    ActionCapability("move_mouse", "move mouse", SAFE, "input_control.move_mouse",
+                     "", ("move mouse to 1 1",), _move_mouse),
+    ActionCapability("open_site", "open site", SAFE, "browser_control.open_url",
+                     "", ("open site example.com",), _open_site),
     ActionCapability("open_website", "open website", SAFE, "pc_actions._open_url",
                      "", ("open website github", "visit example.com"), _website),
+    ActionCapability("input_scroll", "scroll notches", SAFE, "input_control.scroll",
+                     "", ("scroll 5", "scroll down 3"), _input_scroll),
     ActionCapability("scroll", "scroll", SAFE, "pc_actions._scroll",
                      "", ("scroll down",), _scroll),
     ActionCapability("switch_window", "switch window / alt-tab", SAFE, "pc_actions._switch_window",
@@ -282,14 +337,33 @@ REGISTRY: tuple[ActionCapability, ...] = (
                      "", ("volume up",), _volume),
     ActionCapability("media", "media controls", SAFE, "_media",
                      "", ("next track",), _media),
+    ActionCapability("terminal_type", "terminal type", CONFIRM,
+                     "terminal_control.type_in_terminal",
+                     "Type '{target}' in the terminal? It is typed visibly and not executed; "
+                     "say yes to confirm or no to cancel.",
+                     ("type dir in cmd",), _terminal_type,
+                     cancel_text="Okay, I won't type that in the terminal."),
     ActionCapability("type", "type text", SAFE, "_type_text",
                      "", ("type hello",), _type),
+    ActionCapability("mouse_click", "click button", CONFIRM,
+                     "input_control.click",
+                     "Click the {target} mouse button? Say yes to confirm or no to cancel.",
+                     ("click left button",), _mouse_click,
+                     cancel_text="Okay, I won't click."),
     ActionCapability("click", "mouse click", SAFE, "_click",
                      "", ("click",), _click),
+    ActionCapability("hotkey", "hotkey", CONFIRM,
+                     "input_control.press_hotkey",
+                     "Press the hotkey '{target}'? Say yes to confirm or no to cancel.",
+                     ("hotkey ctrl s",), _hotkey,
+                     cancel_text="Okay, I won't press that hotkey."),
     ActionCapability("keys", "press keyboard keys", SAFE, "_press_keys",
                      "", ("press enter",), _keys),
     ActionCapability("screenshot", "take a screenshot", SAFE, "_screenshot",
                      "", ("take a screenshot",), _screenshot),
+    ActionCapability("search_engine", "web search", SAFE,
+                     "browser_control.search_site",
+                     "", ("brave cats",), _engine_search),
     ActionCapability("search_youtube", "search YouTube", SAFE, "_search",
                      "", ("search youtube for cats",), _youtube),
     ActionCapability("search_google", "search Google", SAFE, "_search",

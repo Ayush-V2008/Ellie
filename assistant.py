@@ -2600,6 +2600,13 @@ class EllieAssistant:
                 reply = " ".join((result.message or "Done.").split())
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
+                if result.action:
+                    set_last = getattr(self.hud, "set_last_action", None)
+                    if callable(set_last):
+                        try:
+                            set_last(f"{result.action}: {reply}")
+                        except Exception:  # noqa: BLE001 - HUD text must not break actions
+                            log.debug("Could not set HUD last action", exc_info=True)
                 self.hud.set_reply(reply)
                 self._log_chat_exchange(text, reply, source)
                 print(f"Ellie (local): {reply}")
