@@ -1008,6 +1008,558 @@ class KillFlowIntegrationTests(CapabilityBase):
         self.assertIn("force-killed notepad", replies[-1].lower())
 
 
+class OpenVerificationTighteningTests(CapabilityBase):
+    def test_generic_substring_only_window_does_not_fake_success(self):
+        resolved = local_commands.ResolvedApp("Media Player", kind="win32_exe")
+        with (
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_aumid_pids_for", return_value=set()),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(10, "Multimedia Player", 900, "X")],
+            ),
+            patch.object(
+                self.handler,
+                "_resolve_window_owner",
+                return_value=(900, "other.exe", False),
+            ),
+            patch.object(self.handler, "_process_aumid_matches", return_value=False),
+            patch.object(
+                local_commands.time, "monotonic", side_effect=[0.0, 9.0]
+            ),
+            patch.object(local_commands.time, "sleep"),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "media player", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertFalse(ok)
+        self.assertIn("no process or window appeared", message)
+
+    def test_single_token_unrelated_window_requires_process_confirmation(self):
+        resolved = local_commands.ResolvedApp("Widget", kind="win32_exe")
+        with (
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_aumid_pids_for", return_value=set()),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(11, "Widget Tools", 901, "X")],
+            ),
+            patch.object(
+                self.handler,
+                "_resolve_window_owner",
+                return_value=(901, "other.exe", False),
+            ),
+            patch.object(self.handler, "_process_aumid_matches", return_value=False),
+            patch.object(
+                local_commands.time, "monotonic", side_effect=[0.0, 9.0]
+            ),
+            patch.object(local_commands.time, "sleep"),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "widget", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertFalse(ok)
+        self.assertIn("no process or window appeared", message)
+
+    def test_multi_token_conservative_title_fallback_still_accepted(self):
+        resolved = local_commands.ResolvedApp("Note Keeper", kind="win32_exe")
+        with (
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(self.handler, "_aumid_pids_for", return_value=set()),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(12, "Untitled - Note Keeper", 902, "X")],
+            ),
+            patch.object(
+                self.handler,
+                "_resolve_window_owner",
+                return_value=(902, "other.exe", False),
+            ),
+            patch.object(self.handler, "_process_aumid_matches", return_value=False),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "note keeper", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertTrue(ok)
+        self.assertIn("Opened Note Keeper.", message)
+
+    def test_shell_generic_substring_only_window_rejected(self):
+        resolved = local_commands.ResolvedApp(
+            "Media Player", kind="shell_folder", launch_target="shell:x"
+        )
+        with (
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(13, "Multimedia Player", 903, "X")],
+            ),
+            patch.object(
+                local_commands.time, "monotonic", side_effect=[0.0, 9.0]
+            ),
+            patch.object(local_commands.time, "sleep"),
+        ):
+            message, ok = self.handler._open_verification(
+                resolved, "media player", local_commands._LAUNCH_REQUESTED, set()
+            )
+        self.assertFalse(ok)
+        self.assertIn("no window appeared", message)
+
+
+class Win32PrototypeTests(CapabilityBase):
+    def test_focus_window_sets_explicit_prototypes_for_all_focus_calls(self):
+        user32 = SimpleNamespace(
+            IsWindow=Mock(return_value=True),
+            ShowWindow=Mock(return_value=True),
+            SetForegroundWindow=Mock(return_value=True),
+            GetForegroundWindow=Mock(return_value=999),
+            GetWindowThreadProcessId=Mock(return_value=77),
+            AttachThreadInput=Mock(return_value=True),
+            AllowSetForegroundWindow=Mock(return_value=True),
+            BringWindowToTop=Mock(return_value=True),
+        )
+        kernel32 = SimpleNamespace(
+            GetCurrentThreadId=Mock(return_value=55),
+            OpenProcess=Mock(return_value=0),
+            CloseHandle=Mock(return_value=True),
+            GetApplicationUserModelId=Mock(return_value=5),
+        )
+        with patch.object(
+            local_commands.ctypes,
+            "windll",
+            SimpleNamespace(user32=user32, kernel32=kernel32),
+        ):
+            self.assertTrue(self.handler._focus_window(123))
+        self.assertEqual(user32.IsWindow.argtypes, [ctypes.c_void_p])
+        self.assertEqual(user32.IsWindow.restype, ctypes.c_int)
+        self.assertEqual(
+            user32.ShowWindow.argtypes, [ctypes.c_void_p, ctypes.c_int]
+        )
+        self.assertEqual(
+            user32.SetForegroundWindow.argtypes, [ctypes.c_void_p]
+        )
+        self.assertEqual(user32.GetForegroundWindow.restype, ctypes.c_void_p)
+        self.assertEqual(
+            user32.GetWindowThreadProcessId.argtypes,
+            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)],
+        )
+        self.assertEqual(user32.GetWindowThreadProcessId.restype, ctypes.c_ulong)
+        self.assertEqual(
+            user32.AttachThreadInput.argtypes,
+            [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int],
+        )
+        self.assertEqual(
+            user32.AllowSetForegroundWindow.argtypes, [ctypes.c_ulong]
+        )
+        self.assertEqual(user32.BringWindowToTop.argtypes, [ctypes.c_void_p])
+        self.assertEqual(kernel32.GetCurrentThreadId.restype, ctypes.c_ulong)
+        self.assertEqual(kernel32.OpenProcess.restype, ctypes.c_void_p)
+        self.assertEqual(kernel32.CloseHandle.argtypes, [ctypes.c_void_p])
+
+    def test_process_aumid_sets_kernel_prototypes_and_handles_open_failure(self):
+        kernel32 = SimpleNamespace(
+            OpenProcess=Mock(return_value=0),
+            CloseHandle=Mock(return_value=True),
+            GetApplicationUserModelId=Mock(return_value=5),
+        )
+        with patch.object(
+            local_commands.ctypes,
+            "windll",
+            SimpleNamespace(kernel32=kernel32),
+        ):
+            self.assertEqual(self.handler._process_aumid(1234), "")
+        self.assertEqual(kernel32.OpenProcess.argtypes[0], ctypes.c_ulong)
+        self.assertEqual(kernel32.OpenProcess.restype, ctypes.c_void_p)
+        self.assertEqual(kernel32.GetApplicationUserModelId.restype, ctypes.c_long)
+
+
+class UwpApplicationFrameMappingTests(CapabilityBase):
+    def test_afh_window_maps_to_child_process(self):
+        resolved = local_commands.ResolvedApp(
+            "WhatsApp",
+            kind="packaged",
+            shortcut=ShortcutEntry(
+                "WhatsApp",
+                "whatsapp",
+                "whatsapp",
+                None,
+                "start_apps",
+                "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+            ),
+        )
+        afh = _FakeProc(300, "ApplicationFrameHost.exe")
+        child = _FakeProc(500, "WhatsApp.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[afh, child]),
+            patch.object(self.handler, "_matching_app_pids", return_value={500}),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(7, "WhatsApp", 300, "ApplicationFrameHost")],
+            ),
+            patch.object(
+                self.handler, "_application_frame_child_pid", return_value=500
+            ),
+            patch.object(self.handler, "_process_aumid_matches", return_value=False),
+        ):
+            matches = self.handler._matching_windows_for(resolved, "whatsapp")
+        self.assertEqual(matches, [7])
+        self.assertEqual(self.handler._last_window_match_ambiguous, [])
+
+    def test_afh_unresolved_child_is_ambiguous_not_matched(self):
+        resolved = local_commands.ResolvedApp("SampleApp", kind="packaged")
+        afh = _FakeProc(300, "ApplicationFrameHost.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[afh]),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(8, "SampleApp", 300, "ApplicationFrameHost")],
+            ),
+            patch.object(
+                self.handler, "_application_frame_child_pid", return_value=None
+            ),
+            patch.object(self.handler, "_process_aumid_matches", return_value=False),
+        ):
+            matches = self.handler._matching_windows_for(resolved, "sampleapp")
+        self.assertEqual(matches, [])
+        self.assertEqual(self.handler._last_window_match_ambiguous, [8])
+
+    def test_afh_child_aumid_lookup_matches_real_app(self):
+        resolved = local_commands.ResolvedApp(
+            "Sample App",
+            kind="packaged",
+            shortcut=ShortcutEntry(
+                "Sample App",
+                "sample app",
+                "sampleapp",
+                None,
+                "start_apps",
+                "Contoso.Sample_cv1g1gvanyjgm!App",
+            ),
+        )
+        afh = _FakeProc(300, "ApplicationFrameHost.exe")
+        child = _FakeProc(501, "weird.exe")
+        with (
+            patch.object(self.handler, "_iter_processes", return_value=[afh, child]),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(9, "Sample App", 300, "ApplicationFrameHost")],
+            ),
+            patch.object(
+                self.handler, "_application_frame_child_pid", return_value=501
+            ),
+            patch.object(
+                self.handler,
+                "_process_aumid_matches",
+                side_effect=lambda pid, _r: pid == 501,
+            ),
+        ):
+            matches = self.handler._matching_windows_for(resolved, "sample app")
+        self.assertEqual(matches, [9])
+
+    def test_process_aumid_matches_package_family(self):
+        resolved = local_commands.ResolvedApp(
+            "Sample",
+            kind="packaged",
+            shortcut=ShortcutEntry(
+                "Sample",
+                "sample",
+                "sample",
+                None,
+                "start_apps",
+                "Contoso.Sample_cv1g1gvanyjgm!App",
+            ),
+        )
+        with patch.object(
+            self.handler,
+            "_process_aumid",
+            return_value="contoso.sample_cv1g1gvanyjgm!other",
+        ):
+            self.assertTrue(self.handler._process_aumid_matches(501, resolved))
+        with patch.object(
+            self.handler, "_process_aumid", return_value="other.package_x!App"
+        ):
+            self.assertFalse(self.handler._process_aumid_matches(501, resolved))
+
+    def test_kill_candidates_uses_afh_child_process_not_host(self):
+        resolved = local_commands.ResolvedApp(
+            "Notepad",
+            kind="packaged",
+            shortcut=ShortcutEntry(
+                "Notepad",
+                "notepad",
+                "notepad",
+                None,
+                "start_apps",
+                "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+            ),
+        )
+        afh = _FakeProc(300, "ApplicationFrameHost.exe")
+        child_proc = SimpleNamespace(
+            name=lambda: "notepad.exe",
+            parents=lambda: [],
+            children=lambda recursive=True: [],
+        )
+
+        def fake_process(pid):
+            if int(pid) == 500:
+                return child_proc
+            raise RuntimeError("not found")
+
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_iter_processes", return_value=[afh]),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(9, "Untitled - Notepad", 300, "ApplicationFrameHost")],
+            ),
+            patch.object(
+                self.handler, "_application_frame_child_pid", return_value=500
+            ),
+            patch.object(local_commands.psutil, "Process", side_effect=fake_process),
+        ):
+            status, _message, pids, summary = self.handler._kill_candidates("notepad")
+        self.assertEqual(status, "ok")
+        self.assertEqual(pids, [500])
+        self.assertNotIn(300, pids)
+        self.assertIn("notepad.exe", summary.lower())
+
+
+class AumidMetadataTests(CapabilityBase):
+    def test_package_manifest_metadata_fills_aumid_process_mapping(self):
+        self.handler._appid_process_cache.clear()
+        with patch.object(
+            self.handler,
+            "_package_manifest_process_names",
+            return_value=("contoso.exe",),
+        ) as manifest:
+            names = self.handler._app_id_process_names("Contoso.Sample_abc!App")
+        manifest.assert_called_once_with("Contoso.Sample_abc!App")
+        self.assertEqual(names, ("contoso.exe",))
+
+    def test_hardcoded_aumid_table_remains_fallback(self):
+        self.handler._appid_process_cache.clear()
+        with patch.object(
+            self.handler, "_package_manifest_process_names", return_value=()
+        ):
+            names = self.handler._app_id_process_names(
+                "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+            )
+        self.assertIn("calculatorapp.exe", names)
+
+    def test_real_manifest_lookup_is_safe_for_unknown_package(self):
+        names = self.handler._package_manifest_process_names(
+            "Nonexistent.Package_0000000000000!App"
+        )
+        self.assertIsInstance(names, tuple)
+
+
+class GenericKillPhraseOnlyTests(CapabilityBase):
+    def test_known_generic_spec_full_token_title_does_not_qualify_for_kill(self):
+        spec = local_commands.AppSpec(
+            key="media",
+            display_name="Media Player",
+            aliases=("media player",),
+            process_patterns=("mediaplayer.exe",),
+        )
+        resolved = local_commands.ResolvedApp("Media Player", common=spec)
+        proc = _FakeProc(210, "other.exe")
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(4, "Player of Media Center", 210, "X")],
+            ),
+        ):
+            status, _message, pids, _summary = self.handler._kill_candidates(
+                "media player"
+            )
+        self.assertEqual(status, "none")
+        self.assertEqual(pids, [])
+
+    def test_known_generic_spec_phrase_title_qualifies_for_kill(self):
+        spec = local_commands.AppSpec(
+            key="media",
+            display_name="Media Player",
+            aliases=("media player",),
+            process_patterns=("mediaplayer.exe",),
+        )
+        resolved = local_commands.ResolvedApp("Media Player", common=spec)
+        proc = _FakeProc(211, "other.exe")
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_iter_processes", return_value=[proc]),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[(5, "Media Player", 211, "X")],
+            ),
+        ):
+            status, _message, pids, _summary = self.handler._kill_candidates(
+                "media player"
+            )
+        self.assertEqual(status, "ok")
+        self.assertEqual(pids, [211])
+
+
+class AmbiguousCandidateListingTests(CapabilityBase):
+    def test_ambiguity_response_lists_truncated_titles_max_three(self):
+        resolved = local_commands.ResolvedApp("Zoom", kind="win32_exe")
+
+        def fake_windows(_resolved, _target):
+            self.handler._last_window_match_ambiguous = [55, 56, 57, 58]
+            return []
+
+        long_title = "A" * 90
+        with (
+            patch.object(self.handler, "resolve_app", return_value=resolved),
+            patch.object(self.handler, "_matching_app_pids", return_value=set()),
+            patch.object(
+                self.handler, "_matching_windows_for", side_effect=fake_windows
+            ),
+            patch.object(
+                self.handler,
+                "_visible_windows",
+                return_value=[
+                    (55, "Zoom One", 1, "X"),
+                    (56, long_title, 2, "X"),
+                    (57, "Zoom Three", 3, "X"),
+                    (58, "Zoom Four", 4, "X"),
+                ],
+            ),
+            patch.object(self.handler, "_launch_resolved") as launch,
+        ):
+            message, ok = self.handler._open_app("zoom")
+        launch.assert_not_called()
+        self.assertFalse(ok)
+        self.assertIn("duplicate", message.lower())
+        self.assertIn("Zoom One", message)
+        self.assertIn("...", message)
+        self.assertIn("Zoom Three", message)
+        self.assertNotIn("Zoom Four", message)
+
+
+class ScopedStartAppsCacheTests(unittest.TestCase):
+    def test_start_menu_refresh_can_skip_resolver_startapps_cache_clear(self):
+        index = StartMenuIndex(roots=[])
+        index._custom_roots = False
+        index._roots = []
+        index._start_apps_provider = None
+        with (
+            patch.object(local_commands.app_resolver, "clear_start_apps_cache") as clear,
+            patch.object(local_commands, "_query_start_apps", return_value=[]),
+        ):
+            index.refresh(clear_start_apps_cache=False)
+        clear.assert_not_called()
+
+    def test_refresh_apps_delegates_clear_flag_to_start_menu(self):
+        handler = LocalCommandHandler(start_menu=StartMenuIndex(roots=[]))
+        with (
+            patch.object(local_commands.app_resolver, "clear_cache") as clear_all,
+            patch.object(local_commands.app_resolver, "classify_counts", return_value={}),
+            patch.object(handler.start_menu, "refresh") as refresh,
+        ):
+            message, ok = handler._refresh_apps()
+        self.assertTrue(ok)
+        self.assertIn("App list refreshed", message)
+        clear_all.assert_called_once()
+        refresh.assert_called_once_with(clear_start_apps_cache=False)
+
+
+class KillReArmIntegrationTests(CapabilityBase):
+    def test_child_tree_rearm_then_confirm_without_mocking_kill_app(self):
+        root = _FakeProc(100, "notepad.exe")
+        child = _FakeProc(200, "notepad.exe")
+        root.children_list = [child]
+
+        def fake_process(pid):
+            if int(pid) == 100:
+                return root
+            if int(pid) == 200:
+                return child
+            raise RuntimeError("not found")
+
+        def fake_force(tree, _protected):
+            for proc in tree:
+                proc.alive = False
+            return True
+
+        candidates = iter(
+            [
+                ("ok", "", [100], "notepad.exe (PIDs 100)"),
+                ("ok", "", [100], "notepad.exe (PIDs 100)"),
+                ("ok", "", [100, 200], "notepad.exe (PIDs 100, 200)"),
+                ("ok", "", [100, 200], "notepad.exe (PIDs 100, 200)"),
+                ("ok", "", [100, 200], "notepad.exe (PIDs 100, 200)"),
+            ]
+        )
+
+        def fake_candidates(_target):
+            try:
+                return next(candidates)
+            except StopIteration:
+                raise AssertionError("unexpected extra _kill_candidates call")
+
+        instance = object.__new__(assistant.EllieAssistant)
+        instance._gen_lock = threading.Lock()
+        instance._generation = 1
+        instance._shutdown = threading.Event()
+        instance.stt = SimpleNamespace(transcribe=Mock(return_value=SimpleNamespace(text="")))
+        instance.hud = Mock()
+        instance.memory = SimpleNamespace(
+            handle_command=Mock(return_value=(False, "")), record_turn=Mock()
+        )
+        instance.command_handler = self.handler
+        instance._log_chat_exchange = Mock()
+        replies: list[str] = []
+        instance._speak_reply = Mock(side_effect=lambda msg, _gen: replies.append(msg))
+        instance._maybe_handle_art_praise = Mock(return_value=None)
+        instance._last_local_feeling_question = False
+        instance.listener = None
+        with (
+            patch.object(assistant.popup_debug, "set_context"),
+            patch.object(assistant.popup_debug, "event"),
+            patch.object(
+                self.handler,
+                "resolve_app",
+                return_value=local_commands.ResolvedApp(
+                    "Notepad", common=local_commands.COMMON_APPS["notepad"]
+                ),
+            ),
+            patch.object(
+                self.handler, "_kill_candidates", side_effect=fake_candidates
+            ),
+            patch.object(local_commands.psutil, "Process", side_effect=fake_process),
+            patch.object(
+                self.handler, "_force_terminate_tree", side_effect=fake_force
+            ) as force,
+        ):
+            instance._process_utterance(1, None, typed_text="kill notepad")
+            self.assertIn("confirm kill notepad", replies[-1].lower())
+            force.assert_not_called()
+            instance._process_utterance(1, None, typed_text="confirm kill notepad")
+            self.assertIn("processes for notepad changed", replies[-1].lower())
+            self.assertIn("confirm kill notepad", replies[-1].lower())
+            force.assert_not_called()
+            self.assertIsNotNone(self.handler._pending_kill_snapshot)
+            instance._process_utterance(1, None, typed_text="confirm kill notepad")
+        force.assert_called_once()
+        killed_pids = {proc.pid for proc in force.call_args.args[0]}
+        self.assertEqual(killed_pids, {100, 200})
+        self.assertIn("force-killed notepad", replies[-1].lower())
+        self.assertFalse(root.alive)
+        self.assertFalse(child.alive)
+
+
 class VoiceSwitchChatTests(unittest.TestCase):
     def test_voice_switch_reply_is_written_to_chat_history(self):
         instance = object.__new__(assistant.EllieAssistant)

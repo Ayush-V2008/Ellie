@@ -521,7 +521,7 @@ class StartMenuIndex:
         suffix_rank = 1 if entry.path is not None and entry.path.suffix.lower() == ".lnk" else 0
         return (_ENTRY_SOURCE_PRIORITY.get(entry.source, 0), suffix_rank)
 
-    def refresh(self) -> None:
+    def refresh(self, *, clear_start_apps_cache: bool = True) -> None:
         entries: dict[str, ShortcutEntry] = {}
 
         def add_entry(name: str, path: Path | None, source: str, app_id: str | None = None) -> None:
@@ -540,7 +540,8 @@ class StartMenuIndex:
         # 1) PowerShell Get-StartApps (covers Store/UWP apps like WhatsApp).
         provider = self._start_apps_provider
         if provider is None and not self._custom_roots:
-            app_resolver.clear_start_apps_cache()
+            if clear_start_apps_cache:
+                app_resolver.clear_start_apps_cache()
             provider = _query_start_apps
         if provider is not None:
             try:
@@ -620,6 +621,37 @@ _KNOWN_AUMID_PROCESS_NAMES: dict[str, tuple[str, ...]] = {
     "microsoft.windows.terminal": ("windowsterminal.exe", "openconsole.exe"),
     "5319275a.whatsappdesktop": ("whatsapp.exe", "whatsapp.root.exe"),
 }
+
+# Explicit Win32 prototypes for focus / process lookup calls (64-bit HWND safe).
+_WIN32_FOCUS_USER32_PROTOTYPES: dict[str, tuple[list, object]] = {
+    "IsWindow": ([ctypes.c_void_p], ctypes.c_int),
+    "ShowWindow": ([ctypes.c_void_p, ctypes.c_int], ctypes.c_int),
+    "SetForegroundWindow": ([ctypes.c_void_p], ctypes.c_int),
+    "GetForegroundWindow": ([], ctypes.c_void_p),
+    "GetWindowThreadProcessId": ([ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)], ctypes.c_ulong),
+    "AttachThreadInput": ([ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int], ctypes.c_int),
+    "AllowSetForegroundWindow": ([ctypes.c_ulong], ctypes.c_int),
+    "BringWindowToTop": ([ctypes.c_void_p], ctypes.c_int),
+}
+_WIN32_FOCUS_KERNEL32_PROTOTYPES: dict[str, tuple[list, object]] = {
+    "GetCurrentThreadId": ([], ctypes.c_ulong),
+    "OpenProcess": ([ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong], ctypes.c_void_p),
+    "CloseHandle": ([ctypes.c_void_p], ctypes.c_int),
+    "GetApplicationUserModelId": (
+        [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.c_wchar_p],
+        ctypes.c_long,
+    ),
+}
+
+
+def _apply_win32_prototypes(dll, specs: dict[str, tuple[list, object]]) -> None:
+    for name, (argtypes, restype) in specs.items():
+        try:
+            func = getattr(dll, name)
+            func.argtypes = argtypes
+            func.restype = restype
+        except Exception:
+            continue
 
 
 def _score_app(query_norm: str, candidate_norm: str) -> float:
@@ -849,7 +881,7 @@ class LocalCommandHandler:
         app_resolver.clear_cache()
         self._appid_process_cache.clear()
         try:
-            self.start_menu.refresh()
+            self.start_menu.refresh(clear_start_apps_cache=False)
         except Exception as exc:  # noqa: BLE001
             log.warning("App index refresh failed: %s", exc)
         counts = app_resolver.classify_counts()
@@ -2066,6 +2098,7 @@ class LocalCommandHandler:
         if "!" in raw:
             parts = self._aumid_package_parts(raw)
             if parts is not None:
+                names.extend(self._package_manifest_process_names(raw))
                 names.extend(_KNOWN_AUMID_PROCESS_NAMES.get(parts[0], ()))
         else:
             low = raw.lower()
@@ -2110,6 +2143,58 @@ class LocalCommandHandler:
         return ()
 
     @staticmethod
+    def _package_manifest_process_names(app_id: str) -> tuple[str, ...]:
+        """Read installed package manifest metadata for AUMID -> executable names."""
+        if os.name != "nt" or "!" not in app_id:
+            return ()
+        family = app_id.split("!", 1)[0].strip().lower()
+        if not family:
+            return ()
+        try:
+            import winreg  # type: ignore
+            import xml.etree.ElementTree as ET
+        except Exception:
+            return ()
+        base = r"Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            subkeys: list[str] = []
+            try:
+                with winreg.OpenKey(hive, base) as key:
+                    index = 0
+                    while True:
+                        try:
+                            subkeys.append(winreg.EnumKey(key, index))
+                            index += 1
+                        except OSError:
+                            break
+            except OSError:
+                continue
+            for subkey in subkeys:
+                if not subkey.lower().startswith(family + "_"):
+                    continue
+                try:
+                    with winreg.OpenKey(hive, base + "\\" + subkey) as pkg:
+                        root, _kind = winreg.QueryValueEx(pkg, "PackageRootFolder")
+                except OSError:
+                    continue
+                manifest = Path(str(root)) / "AppxManifest.xml"
+                try:
+                    tree = ET.parse(manifest)
+                except Exception:
+                    continue
+                names: list[str] = []
+                for elem in tree.iter():
+                    tag = str(elem.tag).rsplit("}", 1)[-1]
+                    if tag != "Application":
+                        continue
+                    exe = str(elem.attrib.get("Executable") or "").strip()
+                    if exe.lower().endswith(".exe"):
+                        names.append(Path(exe.replace("\\", "/")).name.lower())
+                if names:
+                    return tuple(dict.fromkeys(names))
+        return ()
+
+    @staticmethod
     def _proc_exe_lower(proc) -> str:
         try:
             exe = proc.exe()
@@ -2126,6 +2211,131 @@ class LocalCommandHandler:
         if not exe:
             return False
         return package_name in exe and (not publisher or publisher in exe)
+
+    @staticmethod
+    def _process_aumid(pid: int) -> str:
+        """Return the Application User Model ID for a process, or empty string."""
+        if os.name != "nt":
+            return ""
+        try:
+            pid = int(pid)
+        except Exception:
+            return ""
+        if pid <= 4:
+            return ""
+        try:
+            kernel32 = ctypes.windll.kernel32
+            _apply_win32_prototypes(kernel32, _WIN32_FOCUS_KERNEL32_PROTOTYPES)
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return ""
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                length = ctypes.c_ulong(1024)
+                result = kernel32.GetApplicationUserModelId(
+                    handle, ctypes.byref(length), buf
+                )
+                if result != 0:
+                    return ""
+                return buf.value.strip().lower()
+            finally:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+        except Exception:
+            return ""
+
+    def _process_aumid_matches(self, pid: int, resolved: ResolvedApp) -> bool:
+        app_id = self._resolved_app_id(resolved).strip().lower()
+        if not app_id:
+            return False
+        aumid = self._process_aumid(pid)
+        if not aumid:
+            return False
+        if aumid == app_id:
+            return True
+        parts = self._aumid_package_parts(app_id)
+        return parts is not None and self._aumid_package_parts(aumid) == parts
+
+    @staticmethod
+    def _application_frame_child_pid(hwnd: int) -> int | None:
+        """Find the real app child window process hosted by ApplicationFrameHost."""
+        if os.name != "nt":
+            return None
+        try:
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.GetWindowThreadProcessId.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            host_pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(host_pid))
+            EnumChildProc = ctypes.WINFUNCTYPE(
+                wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+            )
+            found: list[int] = []
+
+            def callback(child, _lparam):
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(child, ctypes.byref(pid))
+                value = int(pid.value)
+                if value > 4 and value != int(host_pid.value):
+                    found.append(value)
+                    return False
+                return True
+
+            user32.EnumChildWindows(hwnd, EnumChildProc(callback), 0)
+            return found[0] if found else None
+        except Exception:
+            return None
+
+    def _resolve_window_owner(
+        self,
+        hwnd: int,
+        pid: int,
+        cls: str,
+        proc_names: dict[int, str] | None = None,
+    ) -> tuple[int, str, bool]:
+        """Map Arc/AFH-hosted UWP windows to their real child app process when possible."""
+        names = proc_names or {}
+        try:
+            host_pid = int(pid)
+        except Exception:
+            return 0, "", False
+        pname = (names.get(host_pid) or "").lower()
+        frame_hosted = (
+            cls in ("ApplicationFrameHost", "ApplicationFrameWindow")
+            or pname == self._FRAME_HOST_EXE
+        )
+        if not frame_hosted:
+            if not pname and psutil is not None:
+                try:
+                    pname = (psutil.Process(host_pid).name() or "").lower()
+                except Exception:
+                    pname = ""
+            return host_pid, pname, False
+        child = self._application_frame_child_pid(hwnd)
+        if child is None:
+            return 0, "", True
+        try:
+            child_pid = int(child)
+        except Exception:
+            return 0, "", True
+        if child_pid <= 4 or child_pid == host_pid:
+            return 0, "", True
+        child_name = (names.get(child_pid) or "").lower()
+        if not child_name and psutil is not None:
+            try:
+                child_name = (psutil.Process(child_pid).name() or "").lower()
+            except Exception:
+                child_name = ""
+        if child_name == self._FRAME_HOST_EXE:
+            return 0, "", True
+        return child_pid, child_name, True
 
     def _aumid_pids_for(self, resolved: ResolvedApp) -> set[int]:
         parts = self._aumid_package_parts(self._resolved_app_id(resolved))
@@ -2228,6 +2438,28 @@ class LocalCommandHandler:
 
         threading.Thread(target=_worker, name="ellie-vram-app-watch", daemon=True).start()
 
+    def _ambiguous_window_summary(
+        self, hwnds: Sequence[int], *, max_items: int = 3, max_len: int = 60
+    ) -> str:
+        if not hwnds:
+            return ""
+        try:
+            windows = self._visible_windows()
+        except Exception:
+            return ""
+        by_hwnd = {int(h): (title or "").strip() for h, title, _p, _c in windows}
+        labels: list[str] = []
+        for hwnd in hwnds:
+            title = by_hwnd.get(int(hwnd), "")
+            if not title:
+                continue
+            if len(title) > max_len:
+                title = title[: max_len - 3].rstrip() + "..."
+            labels.append(f"'{title}'")
+            if len(labels) >= max_items:
+                break
+        return ", ".join(labels)
+
     def _open_app(self, target: str) -> tuple[str, bool]:
         resolved = self.resolve_app(target)
         if resolved is None:
@@ -2248,9 +2480,16 @@ class LocalCommandHandler:
                 True,
             )
         if self._last_window_match_ambiguous:
+            candidates = self._ambiguous_window_summary(
+                self._last_window_match_ambiguous
+            )
+            candidate_note = (
+                f" Possible windows: {candidates}." if candidates else ""
+            )
             return (
                 f"I found a window that might be {resolved.display_name}, but I can't "
-                "confirm it belongs to the same app, so I didn't open a duplicate.",
+                f"confirm it belongs to the same app, so I didn't open a duplicate."
+                f"{candidate_note}",
                 False,
             )
         handle = None
@@ -2348,14 +2587,25 @@ class LocalCommandHandler:
         single_token = len(tokens) <= 1
         matches: list[int] = []
         ambiguous: list[int] = []
-        for hwnd, title, pid, cls in self._visible_windows():
-            if cls in self._SHELL_WINDOW_CLASSES or cls == "ApplicationFrameHost":
+        for hwnd, title, raw_pid, cls in self._visible_windows():
+            if cls in self._SHELL_WINDOW_CLASSES:
                 continue
-            pname = proc_names.get(pid, "")
-            if pname == self._FRAME_HOST_EXE:
+            pid, pname, frame_hosted = self._resolve_window_owner(
+                hwnd, raw_pid, cls, proc_names
+            )
+            title_norm = normalize_app_name(title)
+            strength = self._title_match_strength(title_norm, display_norm, tokens)
+            if frame_hosted and not pid:
+                # Unconfirmed AFH-hosted window: never claim an ownership match.
+                if strength is not None and not (generic and strength != "phrase"):
+                    ambiguous.append(hwnd)
+                continue
+            if pid <= 0:
                 continue
             process_match = False
             if pid in aumid_pids:
+                process_match = True
+            elif self._process_aumid_matches(pid, resolved):
                 process_match = True
             elif pname:
                 if pname in exact_names:
@@ -2372,8 +2622,6 @@ class LocalCommandHandler:
             if process_match:
                 matches.append(hwnd)
                 continue
-            title_norm = normalize_app_name(title)
-            strength = self._title_match_strength(title_norm, display_norm, tokens)
             if strength is None:
                 continue
             if generic:
@@ -2427,6 +2675,8 @@ class LocalCommandHandler:
         try:
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
+            _apply_win32_prototypes(user32, _WIN32_FOCUS_USER32_PROTOTYPES)
+            _apply_win32_prototypes(kernel32, _WIN32_FOCUS_KERNEL32_PROTOTYPES)
             if not user32.IsWindow(hwnd):
                 return False
         except Exception:
@@ -2523,6 +2773,53 @@ class LocalCommandHandler:
             return _LAUNCH_REQUESTED
         raise RuntimeError(f"No launch target for {resolved.display_name}")
 
+    def _verification_title_matches(
+        self,
+        resolved: ResolvedApp,
+        target: str,
+        title_norm: str,
+        *,
+        pid: int = 0,
+        pname: str = "",
+        patterns: tuple[str, ...] = (),
+        aumid_pids: set[int] | None = None,
+        matching_pids: set[int] | None = None,
+        allow_title_only: bool = False,
+    ) -> bool:
+        display_norm = normalize_app_name(resolved.display_name)
+        tokens = self._meaningful_tokens(target) | self._meaningful_tokens(
+            resolved.display_name
+        )
+        strength = self._title_match_strength(title_norm, display_norm, tokens)
+        if strength is None:
+            return False
+        generic = self._is_generic_window_target(display_norm)
+        if generic and strength != "phrase":
+            return False
+        known_spec = resolved.common is not None
+        single_token = len(tokens) <= 1
+        if not single_token or known_spec:
+            return True
+        if allow_title_only:
+            return title_norm == display_norm
+        if pid and (
+            pid in (aumid_pids or set())
+            or pid in (matching_pids or set())
+            or self._process_aumid_matches(pid, resolved)
+        ):
+            return True
+        if pname:
+            exact = {p for p in patterns if "*" not in p and "?" not in p}
+            if pname in exact or any(fnmatch.fnmatch(pname, pat) for pat in patterns):
+                return True
+            stem = _compact(Path(pname).stem)
+            compact_tokens = {
+                c for c in (_compact(tok) for tok in tokens) if len(c) >= 4
+            }
+            if stem and stem in compact_tokens:
+                return True
+        return False
+
     def _open_verification(
         self,
         resolved: ResolvedApp,
@@ -2536,15 +2833,17 @@ class LocalCommandHandler:
         if handle is not _LAUNCH_REQUESTED and not isinstance(handle, subprocess.Popen):
             return f"Opening {resolved.display_name}.", True
         if resolved.kind == app_resolver.SHELL:
-            display_norm = normalize_app_name(resolved.display_name)
             deadline = time.monotonic() + 8.0
             while time.monotonic() < deadline:
                 for hwnd, title, _pid, _cls in self._visible_windows():
                     if before_hwnds and hwnd in before_hwnds:
                         continue
                     title_norm = normalize_app_name(title)
-                    if display_norm and (
-                        title_norm == display_norm or display_norm in title_norm
+                    if self._verification_title_matches(
+                        resolved,
+                        target,
+                        title_norm,
+                        allow_title_only=True,
                     ):
                         return f"Opened {resolved.display_name}.", True
                 time.sleep(0.2)
@@ -2554,38 +2853,56 @@ class LocalCommandHandler:
             )
         deadline = time.monotonic() + 8.0
         seen_pids: set[int] = set()
-        display_norm = normalize_app_name(resolved.display_name)
-        title_tokens = self._meaningful_tokens(target) | self._meaningful_tokens(resolved.display_name)
+        patterns = self._expected_process_patterns(resolved)
         while time.monotonic() < deadline:
-            for hwnd, title, _pid, _cls in self._visible_windows():
+            current: set[int] = set()
+            aumid_pids: set[int] = set()
+            new_pids: set[int] = set()
+            if psutil is not None:
+                current = self._matching_app_pids(resolved, target)
+                aumid_pids = self._aumid_pids_for(resolved)
+                new_pids = current - before_pids
+                seen_pids.update(new_pids)
+                if new_pids:
+                    for hwnd, _title, raw_pid, cls in self._visible_windows():
+                        if before_hwnds and hwnd in before_hwnds:
+                            continue
+                        pid, _pname, _hosted = self._resolve_window_owner(
+                            hwnd, raw_pid, cls
+                        )
+                        if pid and pid in new_pids:
+                            return (
+                                f"Opened {resolved.display_name}.{self._heuristic_note(resolved)}",
+                                True,
+                            )
+            for hwnd, title, raw_pid, cls in self._visible_windows():
                 if before_hwnds and hwnd in before_hwnds:
                     continue
+                pid, pname, frame_hosted = self._resolve_window_owner(
+                    hwnd, raw_pid, cls
+                )
+                if frame_hosted and not pid:
+                    continue
                 title_norm = normalize_app_name(title)
-                if display_norm and (
-                    title_norm == display_norm
-                    or display_norm in title_norm
-                    or (title_tokens and title_tokens & set(title_norm.split()))
+                if self._verification_title_matches(
+                    resolved,
+                    target,
+                    title_norm,
+                    pid=pid,
+                    pname=pname,
+                    patterns=patterns,
+                    aumid_pids=aumid_pids,
+                    matching_pids=current,
                 ):
                     return (
                         f"Opened {resolved.display_name}.{self._heuristic_note(resolved)}",
                         True,
                     )
-            if psutil is not None:
-                current = self._matching_app_pids(resolved, target)
-                new_pids = current - before_pids
-                seen_pids.update(new_pids)
-                if new_pids:
-                    for _hwnd, _title, pid, _cls in self._visible_windows():
-                        if pid in new_pids:
-                            return (
-                                f"Opened {resolved.display_name}.{self._heuristic_note(resolved)}",
-                                True,
-                            )
-                elif seen_pids and not current:
-                    return (
-                        f"{resolved.display_name} started but exited before opening a window.",
-                        False,
-                    )
+            if psutil is not None and seen_pids and not current:
+                return (
+                    f"{resolved.display_name} started but exited before opening a window.",
+                    False,
+                )
             if isinstance(handle, subprocess.Popen) and handle.poll() is not None:
                 if not seen_pids:
                     return (
@@ -3018,27 +3335,29 @@ class LocalCommandHandler:
         generic = self._is_generic_window_target(display_norm)
         known_spec = resolved.common is not None
         single_token = len(tokens) <= 1
-        for _hwnd, title, pid, cls in self._visible_windows():
-            if pid in protected or pid <= 4 or pid in names_by_pid:
+        for hwnd, title, raw_pid, cls in self._visible_windows():
+            if cls in self._SHELL_WINDOW_CLASSES:
                 continue
-            if cls in self._SHELL_WINDOW_CLASSES or cls == "ApplicationFrameHost":
+            pid, pname, frame_hosted = self._resolve_window_owner(
+                hwnd, raw_pid, cls, proc_names
+            )
+            if frame_hosted and not pid:
                 continue
-            pname = proc_names.get(pid, "")
+            if pid <= 4 or pid in protected or pid in names_by_pid:
+                continue
             if not pname:
                 try:
-                    pname = psutil.Process(pid).name()
+                    pname = (psutil.Process(pid).name() or "").lower()
                 except Exception:
                     continue
-            if (pname or "").lower() == self._FRAME_HOST_EXE:
+            if pname == self._FRAME_HOST_EXE:
                 continue
             title_norm = normalize_app_name(title)
             strength = self._title_match_strength(title_norm, display_norm, tokens)
             if strength is None:
                 continue
             if generic:
-                qualifies = strength == "phrase" or (
-                    known_spec and strength == "full_token"
-                )
+                qualifies = strength == "phrase"
             elif single_token and not known_spec:
                 stem = _compact(Path((pname or "").lower()).stem)
                 qualifies = bool(
@@ -3046,6 +3365,7 @@ class LocalCommandHandler:
                     or (pname or "").lower() in expected_names
                     or (stem and stem in expected_compacts)
                     or pid in aumid_pids
+                    or self._process_aumid_matches(pid, resolved)
                 )
             else:
                 qualifies = True
