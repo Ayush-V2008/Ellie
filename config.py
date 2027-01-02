@@ -227,6 +227,9 @@ SENSE_VOICE_LANGUAGE = "en"
 SAMPLE_RATE = 16000
 FRAME_MS = 80
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 1280 samples
+# Main speech-to-text backend: "whisper" (default), "tinyasr", or "auto".
+# Auto prefers TinyASR when its package is importable and falls back to Whisper.
+STT_BACKEND = (os.getenv("STT_BACKEND") or "whisper").strip().lower()
 WHISPER_MODEL = "base"
 WHISPER_DEVICE = "cpu"
 WHISPER_COMPUTE_TYPE = "int8"
@@ -234,6 +237,22 @@ WHISPER_LANGUAGE = "en"  # fixed English; no auto-detect
 WHISPER_INITIAL_PROMPT = "Open Brave, VS Code, Blender, Godot, Antigravity, File Explorer, Chrome, Spotify, YouTube Music, Ellie"
 WHISPER_BEAM_SIZE = 5
 WHISPER_VAD_FILTER = False  # our own silence-based recorder already trims audio
+
+# TinyASR (optional CPU-only backend; Windows x64 wheel, Python 3.12+).
+# The package currently ships no English-only recognizer; en-es-it-pt is the
+# smallest model containing English and is forced to English at decode time.
+try:
+    TINYASR_THREADS = max(1, min(8, int(os.getenv("TINYASR_THREADS") or "2")))
+except ValueError:
+    TINYASR_THREADS = 2
+TINYASR_MODEL = (os.getenv("TINYASR_MODEL") or "en-es-it-pt").strip() or "en-es-it-pt"
+TINYASR_LANGUAGE = "en"  # fixed English; matches the whisper path
+TINYASR_OFFLINE = (os.getenv("TINYASR_OFFLINE") or "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 # Recording after wake word / push-to-talk
 SILENCE_DURATION_SECONDS = 1.2  # stop recording after this much silence

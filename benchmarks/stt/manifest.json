@@ -1,0 +1,128 @@
+﻿[
+    {
+        "id":  "wake_hey_ellie",
+        "file":  "clips/wake_hey_ellie.wav",
+        "category":  "wake",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Hey Ellie."
+    },
+    {
+        "id":  "wake_are_you_there",
+        "file":  "clips/wake_are_you_there.wav",
+        "category":  "wake",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Hey Ellie, are you there?"
+    },
+    {
+        "id":  "cmd_open_brave",
+        "file":  "clips/cmd_open_brave.wav",
+        "category":  "command",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Open Brave."
+    },
+    {
+        "id":  "cmd_open_vscode",
+        "file":  "clips/cmd_open_vscode.wav",
+        "category":  "command",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Open Visual Studio Code."
+    },
+    {
+        "id":  "cmd_search_weather",
+        "file":  "clips/cmd_search_weather.wav",
+        "category":  "command",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Search for the weather in London."
+    },
+    {
+        "id":  "cmd_search_youtube",
+        "file":  "clips/cmd_search_youtube.wav",
+        "category":  "command",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Search YouTube for relaxing music."
+    },
+    {
+        "id":  "cmd_type_hello",
+        "file":  "clips/cmd_type_hello.wav",
+        "category":  "command",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Type hello world."
+    },
+    {
+        "id":  "cmd_screenshot",
+        "file":  "clips/cmd_screenshot.wav",
+        "category":  "command",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Take a screenshot."
+    },
+    {
+        "id":  "cmd_volume_down",
+        "file":  "clips/cmd_volume_down.wav",
+        "category":  "command",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Turn the volume down."
+    },
+    {
+        "id":  "cmd_timer_5min",
+        "file":  "clips/cmd_timer_5min.wav",
+        "category":  "command",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Set a timer for five minutes."
+    },
+    {
+        "id":  "cmd_lock_pc",
+        "file":  "clips/cmd_lock_pc.wav",
+        "category":  "command",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Lock the PC."
+    },
+    {
+        "id":  "cmd_open_notepad",
+        "file":  "clips/cmd_open_notepad.wav",
+        "category":  "command",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "Open Notepad."
+    },
+    {
+        "id":  "chat_how_are_you",
+        "file":  "clips/chat_how_are_you.wav",
+        "category":  "chat",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "Hey Ellie, how are you doing today?"
+    },
+    {
+        "id":  "chat_cold_outside",
+        "file":  "clips/chat_cold_outside.wav",
+        "category":  "chat",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "It is really cold outside, so I think I will stay home and study."
+    },
+    {
+        "id":  "chat_finished_refactor",
+        "file":  "clips/chat_finished_refactor.wav",
+        "category":  "chat",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "I finished my backend refactor, and I am really proud of it."
+    },
+    {
+        "id":  "chat_tired_tonight",
+        "file":  "clips/chat_tired_tonight.wav",
+        "category":  "chat",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "I am feeling tired tonight, can we just talk for a little while?"
+    },
+    {
+        "id":  "chat_next_project",
+        "file":  "clips/chat_next_project.wav",
+        "category":  "chat",
+        "voice":  "Microsoft Zira Desktop",
+        "transcript":  "What do you think I should work on next?"
+    },
+    {
+        "id":  "chat_capital_france",
+        "file":  "clips/chat_capital_france.wav",
+        "category":  "chat",
+        "voice":  "Microsoft David Desktop",
+        "transcript":  "What is the capital of France?"
+    }
+]

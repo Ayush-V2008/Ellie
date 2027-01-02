@@ -9,6 +9,9 @@ onnxruntime>=1.17
 faster-whisper>=1.0
 # Wake-verify STT (SenseVoice-Small int8, CPU; falls back to Whisper)
 sherpa-onnx>=1.10
+# Optional experimental TinyASR STT backend: tinyasr==0.3.0 (GPL-3.0-or-later,
+# Windows x64 wheel). It declares av>=19,<20, conflicting with the av<19 pin
+# below, so it is intentionally not installed by default.
 # PyAV 19 breaks faster-whisper 1.2.1's file decoder; Ellie passes numpy audio,
 # but tools/self-tests decode clips, so pin a compatible major version.
 av>=11,<19
