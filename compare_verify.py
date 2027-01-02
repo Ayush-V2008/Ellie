@@ -18,7 +18,7 @@ import numpy as np
 
 import config
 from sense_voice import SenseVoiceSTT
-from speech_to_text import SpeechToText
+from speech_to_text import WhisperSpeechToText
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DIR = Path(getattr(config, "DEBUG_VERIFY_DIR", BASE_DIR / "debug_verify"))
@@ -44,7 +44,7 @@ def _load_wav(path: Path) -> np.ndarray:
     return data
 
 
-def _whisper_verify_text(stt: SpeechToText, audio: np.ndarray) -> str:
+def _whisper_verify_text(stt: WhisperSpeechToText, audio: np.ndarray) -> str:
     result = stt.transcribe(
         audio,
         language=str(getattr(config, "WAKE_VERIFY_LANGUAGE", "en")),
@@ -87,7 +87,9 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(_format_table([]))
         return 0
 
-    whisper = SpeechToText()
+    # Instantiate Whisper explicitly: SpeechToText() follows STT_BACKEND and
+    # would silently run TinyASR (mislabeled as Whisper) when .env selects it.
+    whisper = WhisperSpeechToText()
     try:
         whisper.load()
     except Exception as exc:

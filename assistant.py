@@ -305,6 +305,13 @@ def _match_wake_verify_text(text: str) -> tuple[bool, str]:
     return (True, "alias_match") if alias is not None else (False, "no_match")
 
 
+def _make_wake_verify_stt(main_stt):
+    """Wake verification uses Whisper even when chat STT is TinyASR."""
+    if getattr(main_stt, "backend_name", "") == "whisper":
+        return main_stt
+    return SpeechToText(backend="whisper")
+
+
 def _verify_audio_stats(audio: np.ndarray) -> tuple[float, float, float]:
     """Return (rms, peak, voiced_seconds) for float32 mono 16 kHz audio."""
     data = np.asarray(audio, dtype=np.float32).reshape(-1)
@@ -425,6 +432,10 @@ class EllieAssistant:
         self.tts.set_error_listener(self._on_tts_engine_error)
         self.stt = SpeechToText()
         self._verify_backend = str(getattr(config, "WAKE_VERIFY_BACKEND", "whisper")).strip().lower()
+        # Wake verification must not follow STT_BACKEND: TinyASR is the main
+        # chat backend in .env, but it drops short "Hey Ellie" clips that the
+        # configured verify backend (Whisper) recognizes correctly.
+        self._verify_stt = _make_wake_verify_stt(self.stt)
         self.sense_voice = SenseVoiceSTT() if self._verify_backend == "sensevoice" else None
         self.chat = GeminiChat()
         self.memory = self.chat.memory
@@ -721,7 +732,11 @@ class EllieAssistant:
         reason = "error"
         text = ""
         no_speech_prob = 0.0
-        backend = "sensevoice" if self._verify_backend == "sensevoice" else "whisper"
+        backend = (
+            "sensevoice"
+            if self._verify_backend == "sensevoice" and self.sense_voice is not None
+            else self._verify_stt.backend_name
+        )
         stt_ok = False
         started = time.perf_counter()
         rms, peak, voiced_seconds = _verify_audio_stats(audio)
@@ -756,7 +771,7 @@ class EllieAssistant:
                     exc,
                 )
                 try:
-                    result = self.stt.transcribe(
+                    result = self._verify_stt.transcribe(
                         verify_audio,
                         language=str(getattr(config, "WAKE_VERIFY_LANGUAGE", "en")),
                         prompt=str(getattr(config, "WAKE_VERIFY_INITIAL_PROMPT", "Hey Ellie")),
@@ -777,7 +792,7 @@ class EllieAssistant:
                     )
         else:
             try:
-                result = self.stt.transcribe(
+                result = self._verify_stt.transcribe(
                     verify_audio,
                     language=str(getattr(config, "WAKE_VERIFY_LANGUAGE", "en")),
                     prompt=str(getattr(config, "WAKE_VERIFY_INITIAL_PROMPT", "Hey Ellie")),
