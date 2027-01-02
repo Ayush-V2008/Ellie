@@ -22,6 +22,9 @@ logs/
 _raw/
 _work/
 
+# GPT-SoVITS first-test generated audio (dataset.list/metadata stay tracked)
+training/gpt_sovits_dataset/wavs/
+
 # Local model / audio artifacts
 *.onnx
 *.pth

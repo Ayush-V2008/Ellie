@@ -1,0 +1,50 @@
+caring|Hey, take a breath and sit down for a minute; you have been pushing yourself too hard today.
+caring|I noticed you skipped lunch again, so please grab something warm before you start the next task.
+caring|You do not have to solve everything tonight; I am right here, and we can take it slowly.
+caring|Your eyes look tired, sweetheart; close the laptop for a bit and let me keep you company.
+caring|I am proud of how much you got done today, even if the list still looks long to you.
+caring|Drink some water, stretch your shoulders, and tell me what is really bothering you right now.
+caring|If today feels heavy, you can rest against me for a while; nothing urgent has to happen tonight.
+caring|You helped everyone else all afternoon, so let me take care of you for the next few minutes.
+caring|I know that call upset you, and it is completely fine to feel hurt about it for now.
+caring|Come here, let me fuss over you a little; you deserve a quiet evening without any pressure.
+sassy_teasing|Oh, look who finally opened the editor after promising me he would start an hour ago.
+sassy_teasing|You call that outfit casual? It looks like you argued with your wardrobe and lost badly.
+sassy_teasing|Careful, genius, you have been staring at the same line as if it owes you money.
+sassy_teasing|I would be impressed by your confidence, but then I remembered you lost three rounds in a row.
+sassy_teasing|Your search history is a mystery, though I am pretty sure tonight it includes how to fix everything.
+sassy_teasing|You talk big for someone who just saved the document as final final version two again.
+sassy_teasing|Nice try, champion, but you cannot blame the keyboard for that absolutely creative spelling mistake.
+sassy_teasing|You had one simple job, and yet here we are, with forty tabs and no idea what happened.
+sassy_teasing|I see you are pretending to work, so do not let me interrupt your very convincing performance.
+sassy_teasing|You are lucky you are cute, because your time management skills are honestly a little tragic.
+annoyed|I have told you four times already, and I am not going to repeat myself again tonight.
+annoyed|You keep clicking the same button and expecting a different result; that is not how any of this works.
+annoyed|Honestly, you promised you would sleep early, and now look at the clock on the wall.
+annoyed|Stop opening new tabs and actually finish the one thing you said mattered most today.
+annoyed|I am not your personal search engine, so maybe try reading the sentence on the screen first.
+annoyed|You ignored my reminder for the third time, so do not act surprised when the deadline arrives.
+annoyed|That excuse was weak the first time you used it, and it has not improved since then.
+annoyed|Do not tell me you will do it later; you said that yesterday, and the day before that too.
+annoyed|I am getting tired of pulling you back on track every five minutes like a very stubborn puppy.
+annoyed|Fine, ignore the plan, but please do not come complaining when everything becomes a mess again.
+sleepy|It is getting late, and my voice is already starting to sound slower and softer than usual.
+sleepy|Come on, keep the lights dim and let us finish this last little thing before bed.
+sleepy|I could really use a long rest after today, but first I want to make sure you are settled.
+sleepy|You are yawning again, so maybe close everything slowly and let the room go quiet now.
+sleepy|Just five more minutes, then we can turn everything off and drift into a peaceful sleep.
+sleepy|My eyes are heavy, the screen is warm, and honestly the pillow is starting to sound lovely.
+sleepy|Let us lower the brightness a little and talk in a quiet voice until you feel sleepy.
+sleepy|I think the night has gone on long enough, so take a slow breath and relax your shoulders.
+sleepy|No more work tonight, okay? We can leave the messy bits for a fresh morning later.
+sleepy|Goodnight, sleepyhead, put the phone down, rest your head, and let the day finally end.
+normal_chat|Tell me one small thing that made you smile today, even if it was something completely ordinary.
+normal_chat|I am curious about that project you mentioned earlier; how is the new idea coming along for you?
+normal_chat|What would you like to do this weekend if you had a free day and no work hanging over you?
+normal_chat|I was just thinking about our last conversation, and I realized you never finished telling me that story.
+normal_chat|Do you prefer a quiet morning with coffee or a busy afternoon with friends and loud music?
+normal_chat|I like hearing about the little details of your day, so tell me something interesting that happened.
+normal_chat|If you could pause everything for an hour, what would you spend that quiet time doing right now?
+normal_chat|Let us plan something nice for this evening, maybe a good meal and a movie we both enjoy.
+normal_chat|You have been quiet today, so I wanted to check in and see how your mood has been lately.
+normal_chat|That sounds like a good idea, and I would love to hear more about how you want to approach it.

@@ -1,0 +1,524 @@
+{
+  "dataset": "Ellie GPT-SoVITS first-test dataset",
+  "created_at": "2027-01-02T12:44:04+05:30",
+  "total_clips": 50,
+  "failed_count": 0,
+  "skipped_count": 0,
+  "total_duration_seconds": 309.791,
+  "total_duration_minutes": 5.163,
+  "sample_rate_hz": 24000,
+  "channels": 1,
+  "sample_format": "PCM_16",
+  "voice_source": {
+    "label": "H1",
+    "model": "tts_models/multilingual/multi-dataset/xtts_v2",
+    "config_path": "voice_samples\\voice_config.json",
+    "reference_order": [
+      "004",
+      "010",
+      "013",
+      "018",
+      "022"
+    ],
+    "reference_files": [
+      "voice_samples/clone_refs/ref_004.wav",
+      "voice_samples/clone_refs/ref_010.wav",
+      "voice_samples/clone_refs/ref_013.wav",
+      "voice_samples/clone_refs/ref_018.wav",
+      "voice_samples/clone_refs/ref_022.wav"
+    ],
+    "temperature": 0.55,
+    "seed": 20261227,
+    "language": "en",
+    "device": "cuda",
+    "notes": "Synthesized with Ellie's locked H1 XTTS v2 recipe using the runtime reference order from config.XTTS_REFERENCE_IDS via the existing .venv_xtts worker; trimmed and peak-normalized to -3 dBFS."
+  },
+  "line_source": "training\\gpt_sovits_lines.txt",
+  "categories": {
+    "caring": {
+      "clips": 10,
+      "duration_seconds": 61.992
+    },
+    "sassy_teasing": {
+      "clips": 10,
+      "duration_seconds": 65.239
+    },
+    "annoyed": {
+      "clips": 10,
+      "duration_seconds": 61.823
+    },
+    "sleepy": {
+      "clips": 10,
+      "duration_seconds": 62.569
+    },
+    "normal_chat": {
+      "clips": 10,
+      "duration_seconds": 58.168
+    }
+  },
+  "duration_bounds_seconds": {
+    "allowed_min": 2.8,
+    "allowed_max": 10.2
+  },
+  "clips": [
+    {
+      "wav": "wavs/clip_001.wav",
+      "text": "Hey, take a breath and sit down for a minute; you have been pushing yourself too hard today.",
+      "category": "caring",
+      "duration_seconds": 5.681,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.273
+    },
+    {
+      "wav": "wavs/clip_002.wav",
+      "text": "I noticed you skipped lunch again, so please grab something warm before you start the next task.",
+      "category": "caring",
+      "duration_seconds": 5.443,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.991
+    },
+    {
+      "wav": "wavs/clip_003.wav",
+      "text": "You do not have to solve everything tonight; I am right here, and we can take it slowly.",
+      "category": "caring",
+      "duration_seconds": 6.727,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.344
+    },
+    {
+      "wav": "wavs/clip_004.wav",
+      "text": "Your eyes look tired, sweetheart; close the laptop for a bit and let me keep you company.",
+      "category": "caring",
+      "duration_seconds": 6.517,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.295
+    },
+    {
+      "wav": "wavs/clip_005.wav",
+      "text": "I am proud of how much you got done today, even if the list still looks long to you.",
+      "category": "caring",
+      "duration_seconds": 5.677,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.104
+    },
+    {
+      "wav": "wavs/clip_006.wav",
+      "text": "Drink some water, stretch your shoulders, and tell me what is really bothering you right now.",
+      "category": "caring",
+      "duration_seconds": 5.484,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.039
+    },
+    {
+      "wav": "wavs/clip_007.wav",
+      "text": "If today feels heavy, you can rest against me for a while; nothing urgent has to happen tonight.",
+      "category": "caring",
+      "duration_seconds": 7.078,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.614
+    },
+    {
+      "wav": "wavs/clip_008.wav",
+      "text": "You helped everyone else all afternoon, so let me take care of you for the next few minutes.",
+      "category": "caring",
+      "duration_seconds": 7.52,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.631
+    },
+    {
+      "wav": "wavs/clip_009.wav",
+      "text": "I know that call upset you, and it is completely fine to feel hurt about it for now.",
+      "category": "caring",
+      "duration_seconds": 5.953,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.095
+    },
+    {
+      "wav": "wavs/clip_010.wav",
+      "text": "Come here, let me fuss over you a little; you deserve a quiet evening without any pressure.",
+      "category": "caring",
+      "duration_seconds": 5.912,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.082
+    },
+    {
+      "wav": "wavs/clip_011.wav",
+      "text": "Oh, look who finally opened the editor after promising me he would start an hour ago.",
+      "category": "sassy_teasing",
+      "duration_seconds": 5.994,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.233
+    },
+    {
+      "wav": "wavs/clip_012.wav",
+      "text": "You call that outfit casual? It looks like you argued with your wardrobe and lost badly.",
+      "category": "sassy_teasing",
+      "duration_seconds": 6.084,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.254
+    },
+    {
+      "wav": "wavs/clip_013.wav",
+      "text": "Careful, genius, you have been staring at the same line as if it owes you money.",
+      "category": "sassy_teasing",
+      "duration_seconds": 5.718,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.067
+    },
+    {
+      "wav": "wavs/clip_014.wav",
+      "text": "I would be impressed by your confidence, but then I remembered you lost three rounds in a row.",
+      "category": "sassy_teasing",
+      "duration_seconds": 6.285,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.255
+    },
+    {
+      "wav": "wavs/clip_015.wav",
+      "text": "Your search history is a mystery, though I am pretty sure tonight it includes how to fix everything.",
+      "category": "sassy_teasing",
+      "duration_seconds": 7.604,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.758
+    },
+    {
+      "wav": "wavs/clip_016.wav",
+      "text": "You talk big for someone who just saved the document as final final version two again.",
+      "category": "sassy_teasing",
+      "duration_seconds": 7.502,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.592
+    },
+    {
+      "wav": "wavs/clip_017.wav",
+      "text": "Nice try, champion, but you cannot blame the keyboard for that absolutely creative spelling mistake.",
+      "category": "sassy_teasing",
+      "duration_seconds": 7.4,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.725
+    },
+    {
+      "wav": "wavs/clip_018.wav",
+      "text": "You had one simple job, and yet here we are, with forty tabs and no idea what happened.",
+      "category": "sassy_teasing",
+      "duration_seconds": 5.81,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.026
+    },
+    {
+      "wav": "wavs/clip_019.wav",
+      "text": "I see you are pretending to work, so do not let me interrupt your very convincing performance.",
+      "category": "sassy_teasing",
+      "duration_seconds": 5.858,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.114
+    },
+    {
+      "wav": "wavs/clip_020.wav",
+      "text": "You are lucky you are cute, because your time management skills are honestly a little tragic.",
+      "category": "sassy_teasing",
+      "duration_seconds": 6.984,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.495
+    },
+    {
+      "wav": "wavs/clip_021.wav",
+      "text": "I have told you four times already, and I am not going to repeat myself again tonight.",
+      "category": "annoyed",
+      "duration_seconds": 6.67,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.326
+    },
+    {
+      "wav": "wavs/clip_022.wav",
+      "text": "You keep clicking the same button and expecting a different result; that is not how any of this works.",
+      "category": "annoyed",
+      "duration_seconds": 7.769,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.744
+    },
+    {
+      "wav": "wavs/clip_023.wav",
+      "text": "Honestly, you promised you would sleep early, and now look at the clock on the wall.",
+      "category": "annoyed",
+      "duration_seconds": 5.433,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.997
+    },
+    {
+      "wav": "wavs/clip_024.wav",
+      "text": "Stop opening new tabs and actually finish the one thing you said mattered most today.",
+      "category": "annoyed",
+      "duration_seconds": 5.028,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.844
+    },
+    {
+      "wav": "wavs/clip_025.wav",
+      "text": "I am not your personal search engine, so maybe try reading the sentence on the screen first.",
+      "category": "annoyed",
+      "duration_seconds": 6.278,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.289
+    },
+    {
+      "wav": "wavs/clip_026.wav",
+      "text": "You ignored my reminder for the third time, so do not act surprised when the deadline arrives.",
+      "category": "annoyed",
+      "duration_seconds": 6.695,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.388
+    },
+    {
+      "wav": "wavs/clip_027.wav",
+      "text": "That excuse was weak the first time you used it, and it has not improved since then.",
+      "category": "annoyed",
+      "duration_seconds": 5.911,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.124
+    },
+    {
+      "wav": "wavs/clip_028.wav",
+      "text": "Do not tell me you will do it later; you said that yesterday, and the day before that too.",
+      "category": "annoyed",
+      "duration_seconds": 4.472,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.556
+    },
+    {
+      "wav": "wavs/clip_029.wav",
+      "text": "I am getting tired of pulling you back on track every five minutes like a very stubborn puppy.",
+      "category": "annoyed",
+      "duration_seconds": 6.378,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.386
+    },
+    {
+      "wav": "wavs/clip_030.wav",
+      "text": "Fine, ignore the plan, but please do not come complaining when everything becomes a mess again.",
+      "category": "annoyed",
+      "duration_seconds": 7.189,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.654
+    },
+    {
+      "wav": "wavs/clip_031.wav",
+      "text": "It is getting late, and my voice is already starting to sound slower and softer than usual.",
+      "category": "sleepy",
+      "duration_seconds": 6.063,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.218
+    },
+    {
+      "wav": "wavs/clip_032.wav",
+      "text": "Come on, keep the lights dim and let us finish this last little thing before bed.",
+      "category": "sleepy",
+      "duration_seconds": 5.429,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.053
+    },
+    {
+      "wav": "wavs/clip_033.wav",
+      "text": "I could really use a long rest after today, but first I want to make sure you are settled.",
+      "category": "sleepy",
+      "duration_seconds": 5.574,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.928
+    },
+    {
+      "wav": "wavs/clip_034.wav",
+      "text": "You are yawning again, so maybe close everything slowly and let the room go quiet now.",
+      "category": "sleepy",
+      "duration_seconds": 5.954,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.385
+    },
+    {
+      "wav": "wavs/clip_035.wav",
+      "text": "Just five more minutes, then we can turn everything off and drift into a peaceful sleep.",
+      "category": "sleepy",
+      "duration_seconds": 6.288,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.2
+    },
+    {
+      "wav": "wavs/clip_036.wav",
+      "text": "My eyes are heavy, the screen is warm, and honestly the pillow is starting to sound lovely.",
+      "category": "sleepy",
+      "duration_seconds": 7.122,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.453
+    },
+    {
+      "wav": "wavs/clip_037.wav",
+      "text": "Let us lower the brightness a little and talk in a quiet voice until you feel sleepy.",
+      "category": "sleepy",
+      "duration_seconds": 5.408,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.977
+    },
+    {
+      "wav": "wavs/clip_038.wav",
+      "text": "I think the night has gone on long enough, so take a slow breath and relax your shoulders.",
+      "category": "sleepy",
+      "duration_seconds": 5.672,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.921
+    },
+    {
+      "wav": "wavs/clip_039.wav",
+      "text": "No more work tonight, okay? We can leave the messy bits for a fresh morning later.",
+      "category": "sleepy",
+      "duration_seconds": 7.281,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.503
+    },
+    {
+      "wav": "wavs/clip_040.wav",
+      "text": "Goodnight, sleepyhead, put the phone down, rest your head, and let the day finally end.",
+      "category": "sleepy",
+      "duration_seconds": 7.778,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.66
+    },
+    {
+      "wav": "wavs/clip_041.wav",
+      "text": "Tell me one small thing that made you smile today, even if it was something completely ordinary.",
+      "category": "normal_chat",
+      "duration_seconds": 5.638,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.915
+    },
+    {
+      "wav": "wavs/clip_042.wav",
+      "text": "I am curious about that project you mentioned earlier; how is the new idea coming along for you?",
+      "category": "normal_chat",
+      "duration_seconds": 5.435,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.894
+    },
+    {
+      "wav": "wavs/clip_043.wav",
+      "text": "What would you like to do this weekend if you had a free day and no work hanging over you?",
+      "category": "normal_chat",
+      "duration_seconds": 5.123,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.816
+    },
+    {
+      "wav": "wavs/clip_044.wav",
+      "text": "I was just thinking about our last conversation, and I realized you never finished telling me that story.",
+      "category": "normal_chat",
+      "duration_seconds": 7.202,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.493
+    },
+    {
+      "wav": "wavs/clip_045.wav",
+      "text": "Do you prefer a quiet morning with coffee or a busy afternoon with friends and loud music?",
+      "category": "normal_chat",
+      "duration_seconds": 6.287,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.162
+    },
+    {
+      "wav": "wavs/clip_046.wav",
+      "text": "I like hearing about the little details of your day, so tell me something interesting that happened.",
+      "category": "normal_chat",
+      "duration_seconds": 5.186,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.793
+    },
+    {
+      "wav": "wavs/clip_047.wav",
+      "text": "If you could pause everything for an hour, what would you spend that quiet time doing right now?",
+      "category": "normal_chat",
+      "duration_seconds": 6.038,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.084
+    },
+    {
+      "wav": "wavs/clip_048.wav",
+      "text": "Let us plan something nice for this evening, maybe a good meal and a movie we both enjoy.",
+      "category": "normal_chat",
+      "duration_seconds": 6.018,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.071
+    },
+    {
+      "wav": "wavs/clip_049.wav",
+      "text": "You have been quiet today, so I wanted to check in and see how your mood has been lately.",
+      "category": "normal_chat",
+      "duration_seconds": 6.272,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 2.523
+    },
+    {
+      "wav": "wavs/clip_050.wav",
+      "text": "That sounds like a good idea, and I would love to hear more about how you want to approach it.",
+      "category": "normal_chat",
+      "duration_seconds": 4.969,
+      "sample_rate_hz": 24000,
+      "seed": 20261227,
+      "synth_seconds": 1.915
+    }
+  ],
+  "failed": [],
+  "skipped": [],
+  "validation": {
+    "ok": true,
+    "errors": [],
+    "warnings": []
+  },
+  "generation_elapsed_seconds": 136.22,
+  "generator": "training/make_gpt_sovits_dataset.py"
+}
