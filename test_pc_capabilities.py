@@ -818,6 +818,43 @@ class AppIdProcessMappingTests(CapabilityBase):
                 self.assertEqual(result.message, message)
                 self.assertEqual(self.entries()[-1]["result"], "failed")
 
+    def test_assistant_tts_reply_strips_heuristic_note_but_action_log_keeps_it(self):
+        raw_reply = (
+            "Opened GitHub Copilot. Process match used the exact-name heuristic "
+            "(no AppID mapping)."
+        )
+        instance = object.__new__(assistant.EllieAssistant)
+        instance._gen_lock = threading.Lock()
+        instance._generation = 1
+        instance._shutdown = threading.Event()
+        instance.stt = SimpleNamespace(transcribe=Mock(return_value=SimpleNamespace(text="")))
+        instance.hud = Mock()
+        instance.memory = SimpleNamespace(
+            handle_command=Mock(return_value=(False, "")), record_turn=Mock()
+        )
+        instance.command_handler = self.handler
+        instance._log_chat_exchange = Mock()
+        instance._speak_reply = Mock()
+        instance._maybe_handle_art_praise = Mock(return_value=None)
+        instance._last_local_feeling_question = False
+        instance.listener = None
+        instance._pending_kali_command = None
+        with (
+            patch.object(self.handler, "_open_app", return_value=(raw_reply, True)),
+            patch.object(assistant.popup_debug, "set_context"),
+            patch.object(assistant.popup_debug, "event"),
+            patch("builtins.print"),
+        ):
+            instance._process_utterance(1, None, typed_text="open GitHub Copilot")
+        instance._speak_reply.assert_called_once_with("Opened GitHub Copilot.", 1)
+        instance.hud.set_reply.assert_called_once_with("Opened GitHub Copilot.")
+        instance._log_chat_exchange.assert_called_once_with(
+            "open GitHub Copilot", "Opened GitHub Copilot.", "typed"
+        )
+        entry = self.entries()[-1]
+        self.assertEqual(entry["result"], "ok")
+        self.assertIn("exact-name heuristic", entry["detail"])
+
 
 class FocusFallbackTests(CapabilityBase):
     class _FakeUser32:

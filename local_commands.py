@@ -1977,22 +1977,18 @@ class LocalCommandHandler:
         return None
 
     def _search(self, engine: str, query: str) -> tuple[str, bool]:
-        from urllib.parse import quote_plus
-
         if engine == "youtube":
-            url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
-            label = "YouTube"
-        elif self._is_plain_default_search():
-            import browser_control
+            from urllib.parse import quote_plus
 
-            return browser_control.search_site(query, "default")
-        else:
-            url = "https://www.google.com/search?q=" + quote_plus(query)
-            label = "Google"
-        opened = webbrowser.open(url, new=2)
-        if not opened:
-            return f"I couldn't open a browser to search {label}.", False
-        return f"Searching {label} for {query}.", True
+            url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+            opened = webbrowser.open(url, new=2)
+            if not opened:
+                return "I couldn't open a browser to search YouTube.", False
+            return f"Searching YouTube for {query}.", True
+        import browser_control
+
+        resolved_engine = "default" if self._is_plain_default_search() else engine
+        return browser_control.search_site(query, resolved_engine)
 
     def _is_plain_default_search(self) -> bool:
         """True when the current utterance is a plain ``search <query>``."""

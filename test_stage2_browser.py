@@ -61,9 +61,48 @@ class BrowserControlTests(unittest.TestCase):
 
     def test_unknown_env_engine_falls_back_to_google(self):
         with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "bing"}):
-            url, error = browser_control.build_search_url("hello world", "default")
+            with self.assertLogs("browser_control", level="WARNING") as logs:
+                url, error = browser_control.build_search_url("hello world", "default")
         self.assertEqual(error, "")
         self.assertEqual(url, "https://www.google.com/search?q=hello+world")
+        self.assertTrue(
+            any("ELLIE_DEFAULT_SEARCH_ENGINE" in line and "falling back" in line for line in logs.output),
+            logs.output,
+        )
+
+    def test_mixed_case_engine_aliases_resolve(self):
+        cases = {
+            " Brave ": "https://search.brave.com/search?q=cats",
+            "Google": "https://www.google.com/search?q=cats",
+            "DDG": "https://duckduckgo.com/?q=cats",
+            " Duck Duck Go ": "https://duckduckgo.com/?q=cats",
+            "BRAVE SEARCH": "https://search.brave.com/search?q=cats",
+        }
+        for engine, expected in cases.items():
+            with self.subTest(engine=engine):
+                url, error = browser_control.build_search_url("cats", engine)
+                self.assertEqual(error, "")
+                self.assertEqual(url, expected)
+
+    def test_env_default_engine_normalizes_whitespace_and_case(self):
+        cases = {
+            " Brave ": "https://search.brave.com/search?q=cats",
+            " DDG ": "https://duckduckgo.com/?q=cats",
+            "GOOGLE": "https://www.google.com/search?q=cats",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": value}):
+                    url, error = browser_control.build_search_url("cats", "default")
+                self.assertEqual(error, "")
+                self.assertEqual(url, expected)
+
+    def test_explicit_engine_aliases_ignore_env_default(self):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": " DDG "}):
+            google_url, _ = browser_control.build_search_url("cats", "Google")
+            ddg_url, _ = browser_control.build_search_url("cats", "DDG")
+        self.assertEqual(google_url, "https://www.google.com/search?q=cats")
+        self.assertEqual(ddg_url, "https://duckduckgo.com/?q=cats")
 
     def test_launch_browser_rejects_non_http(self):
         with patch.object(browser_control.webbrowser, "open") as open_fn:

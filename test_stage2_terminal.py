@@ -208,9 +208,9 @@ class Stage2SafeActionTests(Stage2IntegrationBase):
                 open_fn.assert_called_once_with(expected_url, new=2)
 
     def test_explicit_engine_search_ignores_env_default(self):
-        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "brave"}):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": " DDG "}):
             with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
-                result = self.handler.handle("search whatsapp on google")
+                result = self.handler.handle("search whatsapp on GOOGLE")
         self.assertTrue(result.success)
         self.assertEqual(result.action, "search_engine")
         open_fn.assert_called_once_with(

@@ -137,6 +137,45 @@ class ControlGateTests(PCControlBase):
                     self.assertEqual(done.action, action)
                     self.assertTrue(done.success)
 
+    def test_gate_off_power_confirms_log_ok_for_lock_restart_sleep(self):
+        cases = [
+            ("lock the pc", "lock_pc", "_lock_pc", "confirm lock"),
+            ("restart the pc", "restart_pc", "_restart_pc", "confirm restart"),
+            ("sleep pc", "sleep_pc", "_sleep_pc", "confirm sleep"),
+        ]
+        for phrase, action, attr, confirm in cases:
+            with self.subTest(action=action):
+                control_state.set_enabled(False, "test")
+                with patch.object(self.handler, attr, return_value=("ok", True)) as fn:
+                    self.handler.handle(phrase)
+                    done = self.handler.handle(confirm)
+                self.assertEqual(done.action, action)
+                self.assertTrue(done.success)
+                fn.assert_called_once()
+                entries = [
+                    json.loads(line)
+                    for line in pc_capabilities.ACTION_LOG_PATH.read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    if line.strip()
+                ]
+                latest = [entry for entry in entries if entry["action"] == action]
+                self.assertTrue(latest)
+                self.assertEqual(latest[-1]["result"], "ok")
+
+    def test_hibernate_pc_remains_gated_when_off(self):
+        control_state.set_enabled(False, "test")
+        self.assertFalse(pc_capabilities.gate_exempt("hibernate_pc"))
+        with patch.object(self.handler, "_sleep_pc") as fn:
+            first = self.handler.handle("hibernate pc")
+            confirm = self.handler.handle("confirm hibernate")
+        fn.assert_not_called()
+        self.assertEqual(first.action, "hibernate_pc")
+        self.assertFalse(first.success)
+        self.assertEqual(first.message, CONTROL_BLOCKED_REPLY)
+        self.assertFalse(confirm.handled)
+        self.assertNotEqual(confirm.action, "hibernate_pc")
+
     def test_unrelated_dangerous_action_stays_blocked_gate_off(self):
         control_state.set_enabled(False, "test")
         with patch.object(self.handler, "_kill_candidates") as candidates:
