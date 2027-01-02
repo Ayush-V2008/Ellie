@@ -497,7 +497,7 @@ class GeminiChat:
             raise GeminiRequestError("I looked. Got nothing useful back. Ask again.")
 
         # Store text-only summary in rolling history (never store raw image bytes in history).
-        self._history.append({"role": "user", "text": f"[Screen view] {user_text}"})
+        self._history.append({"role": "user", "text": f"[Background context] {user_text}"})
         self._history.append({"role": "model", "text": reply})
         return reply
 

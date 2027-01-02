@@ -199,6 +199,59 @@ _VISION_PATTERNS = (
     r"\bwhat(?:'s|\s+is)\s+this\s+error\b",
 )
 _VISION_RE = re.compile("|".join(_VISION_PATTERNS), re.IGNORECASE)
+
+_SCREEN_CONTEXT_HEADER = "[Background context, do not mention unless directly relevant]"
+
+_TURNING_ON_LEADING_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:i(?:'m|\s+am|\s+have|'ve)?\s+)?turning\s+(?:your\s+)?screen\s+awareness\s+on\b[^.!?]*[.!?]"
+    r"|(?:i(?:'ve|\s+have)?\s+)?turned\s+(?:your\s+)?screen\s+awareness\s+on\b[^.!?]*[.!?]"
+    r"|enabling\s+(?:your\s+)?screen\s+awareness\b[^.!?]*[.!?]"
+    r"|screen\s+awareness\s+(?:is\s+)?(?:now\s+)?turned\s+on\b[^.!?]*[.!?]"
+    r")\s*",
+    re.IGNORECASE,
+)
+
+_SCREEN_PREAMBLE_LEADING_RE = re.compile(
+    r"^\s*(?:"
+    r"looking\s+(?:at\s+(?:your|the)\s+screen\s+)?now[.!?]"
+    r"|let\s+me\s+(?:take\s+a\s+)?(?:look|check|peek)\s+(?:at\s+)?(?:your|the)\s+screen\b[^.!?]*[.!?]"
+    r"|i(?:'m|\s+am)\s+(?:just\s+)?(?:looking\s+at|checking|watching|peeking\s+at)\s+(?:your|the)\s+screen\b[^.!?]*[.!?]"
+    r"|(?:checking|taking\s+a\s+look\s+at)\s+(?:your|the)\s+screen\b[^.!?]*[.!?]"
+    r"|screen\s+awareness\s+is\s+(?:on|active|enabled)\b[^.!?]*[.!?]"
+    r")\s*",
+    re.IGNORECASE,
+)
+
+
+def strip_screen_announcement(reply: str, *, explicit_screen_request: bool = False) -> str:
+    """Strip leading screen-awareness announcement preambles from model replies.
+
+    Always strips 'turning screen awareness on' claims. For ordinary replies
+    (when the user did not explicitly ask to look at the screen), also strips
+    leading 'Looking now.' / 'Let me look at your screen...' preambles.
+    """
+    original = reply
+    if not reply or not isinstance(reply, str):
+        return reply
+    text = reply
+    patterns = (
+        (_TURNING_ON_LEADING_RE,)
+        if explicit_screen_request
+        else (_TURNING_ON_LEADING_RE, _SCREEN_PREAMBLE_LEADING_RE)
+    )
+    while True:
+        matched = False
+        for pattern in patterns:
+            m = pattern.match(text)
+            if m:
+                text = text[m.end() :]
+                matched = True
+                break
+        if not matched:
+            break
+    text = text.strip()
+    return text if text else original
 _COMPLEX_QUESTION_RE = re.compile(
     r"\b(?:explain|why|solve|padhai|exam|code|coding|error)\w*", re.IGNORECASE
 )
@@ -2045,14 +2098,14 @@ class EllieAssistant:
             return
         if idle_nag:
             prompt = (
-                f"Screen awareness noticed that the foreground window '{window_title}' has stayed "
+                f"{_SCREEN_CONTEXT_HEADER} Foreground window '{window_title}' has stayed "
                 "unchanged for 45 minutes. Make one gentle, short teasing companion comment in "
                 "English. Do not claim to know what the user did or assume they were unproductive."
             )
         else:
             prompt = (
-                f"Screen awareness noticed this grounded detail: {observation} "
-                f"The foreground window title is '{window_title}'. React with one short, teasing "
+                f"{_SCREEN_CONTEXT_HEADER} {observation} "
+                f"Foreground window title: '{window_title}'. React with one short, teasing "
                 "companion comment in English. Do not claim more than the observation supports."
             )
         self.hud.set_status("Thinking", "Reacting to what I noticed...")
@@ -2063,6 +2116,7 @@ class EllieAssistant:
             return
         if gen != self._current_gen() or self._shutdown.is_set():
             return
+        reply = strip_screen_announcement(reply, explicit_screen_request=False)
         self.hud.set_reply(reply)
         source = "proactive" if idle_nag else "screen_peek"
         user_note = f"[{window_title}] {observation}".strip() if observation else f"[{window_title}] idle"
@@ -2672,11 +2726,7 @@ class EllieAssistant:
                         mime_type="image/jpeg",
                         window_title=window.title,
                     )
-                if one_shot_consent:
-                    reply = (
-                        "Turning screen awareness on for this look; looking now. "
-                        f"{reply}"
-                    )
+                reply = strip_screen_announcement(reply, explicit_screen_request=True)
                 self.screen_awareness.report_success()
                 log.info("VISION_REPLY_OK (chars=%d, generation=%s).", len(reply), gen)
             except Exception as exc:
@@ -2826,6 +2876,7 @@ class EllieAssistant:
 
         # Defense in depth: no LLM may claim a PC action that local code never ran.
         reply = guard_llm_action_reply(text, reply)
+        reply = strip_screen_announcement(reply, explicit_screen_request=False)
         try:
             self.memory.record_turn(text, reply, self.chat.history_messages())
         except Exception:

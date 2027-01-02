@@ -606,9 +606,9 @@ class ExplicitScreenConsentTests(ScreenAwarenessTestBase):
         self.assertEqual(args[1], b"jpeg bytes")
         self.assertEqual(kwargs.get("window_title"), "Brave")
         spoken = instance._speak_reply.call_args.args[0]
-        self.assertIn("Turning screen awareness on", spoken)
-        self.assertIn("looking now", spoken.lower())
-        self.assertIn("I see a browser open.", spoken)
+        self.assertNotIn("Turning screen awareness on", spoken)
+        self.assertNotIn("looking now", spoken.lower())
+        self.assertEqual(spoken, "I see a browser open.")
         # One-shot consent never flips persistent awareness or proactive monitoring on.
         self.assertFalse(watcher.enabled)
         self.assertFalse(model_control.get_screen_awareness_enabled())
@@ -698,6 +698,61 @@ class ScreenCaptureFallbackTests(ScreenAwarenessTestBase):
         self.assertEqual(image, b"window jpeg")
         self.assertIsNone(message)
         capture.assert_called_once_with()
+
+
+class ScreenAnnouncementGuardTests(unittest.TestCase):
+    def test_ordinary_reply_with_turning_on_and_looking_preamble_is_stripped(self):
+        raw = (
+            "Turning screen awareness on for this look; looking now. "
+            "Looks like you are backing up your project."
+        )
+        self.assertEqual(
+            assistant.strip_screen_announcement(raw, explicit_screen_request=False),
+            "Looks like you are backing up your project.",
+        )
+
+    def test_ordinary_reply_with_looking_now_or_let_me_look_is_stripped(self):
+        self.assertEqual(
+            assistant.strip_screen_announcement(
+                "Looking now. That looks like VS Code.",
+                explicit_screen_request=False,
+            ),
+            "That looks like VS Code.",
+        )
+        self.assertEqual(
+            assistant.strip_screen_announcement(
+                "Let me look at your screen. You have a syntax error.",
+                explicit_screen_request=False,
+            ),
+            "You have a syntax error.",
+        )
+
+    def test_explicit_look_reply_keeps_natural_reply_but_strips_turning_on(self):
+        self.assertEqual(
+            assistant.strip_screen_announcement(
+                "Looking now. I see your editor.",
+                explicit_screen_request=True,
+            ),
+            "Looking now. I see your editor.",
+        )
+        self.assertEqual(
+            assistant.strip_screen_announcement(
+                "Turning screen awareness on for this look; looking now. I see your editor.",
+                explicit_screen_request=True,
+            ),
+            "I see your editor.",
+        )
+
+    def test_normal_reply_is_untouched(self):
+        reply = "Backing up your files before a refactor is always smart."
+        self.assertEqual(
+            assistant.strip_screen_announcement(reply, explicit_screen_request=False),
+            reply,
+        )
+        self.assertEqual(
+            assistant.strip_screen_announcement(reply, explicit_screen_request=True),
+            reply,
+        )
 
 
 if __name__ == "__main__":
