@@ -395,9 +395,15 @@ class HUD:
                 if kind == "status":
                     self._apply_status(value, extra)
                 elif kind == "voice_status":
-                    self._voice_status = (
-                        "Voice: Edge (locked)" if extra else "Voice: XTTS"
-                    )
+                    mode = str(value or "xtts").strip().lower()
+                    if mode == "edge":
+                        self._voice_status = "Voice: Edge (locked)" if extra else "Voice: Edge"
+                    elif mode == "ellie_voice":
+                        self._voice_status = (
+                            "Voice: Ellie (locked)" if extra else "Voice: Ellie"
+                        )
+                    else:
+                        self._voice_status = "Voice: XTTS (locked)" if extra else "Voice: XTTS"
                     self._send_renderer(
                         {
                             "type": "status",

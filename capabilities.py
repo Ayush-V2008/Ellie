@@ -125,6 +125,7 @@ _CONTROL_ON_CANDIDATES = ("take control", "control on", "pc control on")
 _CONTROL_OFF_CANDIDATES = ("release control", "control off", "pc control off")
 _VOICE_EDGE_CANDIDATES = ("switch to edge tts", "use edge tts", "go to edge tts", "switch to edge")
 _VOICE_XTTS_CANDIDATES = ("switch to xtts", "use xtts", "come back to xtts", "xtts")
+_VOICE_ELLIE_CANDIDATES = ("ellie voice", "use ellie voice", "switch to ellie voice")
 _MODE_CANDIDATES = {
     "qwen": ("switch to qwen mode", "use qwen mode", "qwen mode"),
     "gemini": ("switch to gemini mode", "use gemini mode", "gemini mode"),
@@ -243,6 +244,15 @@ def _parser_capabilities(gates: dict[str, Gate]) -> list[Capability]:
     )
     if xtts_phrase:
         caps.append(Capability("voice_xtts", "voice: XTTS", xtts_phrase, action="xtts"))
+    ellie_phrase = _validated_phrase(
+        model_control._VOICE_ELLIE_COMMANDS,
+        _VOICE_ELLIE_CANDIDATES,
+        lambda p: model_control.parse_voice_switch_command(p) == "ellie_voice",
+    )
+    if ellie_phrase:
+        caps.append(
+            Capability("voice_ellie", "voice: Ellie", ellie_phrase, action="ellie_voice")
+        )
 
     for mode, names in _MODE_CANDIDATES.items():
         phrase = next(

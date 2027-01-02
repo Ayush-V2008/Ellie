@@ -183,6 +183,10 @@ class XTTSUnavailable(RuntimeError):
     """XTTS synthesis failed; the caller should fall back to Edge TTS."""
 
 
+class EllieVoiceUnavailable(RuntimeError):
+    """GPT-SoVITS Ellie voice failed; the caller should fall back safely."""
+
+
 def _make_tts_temp_dir() -> Path:
     """Create a private TTS temp dir under project data/, never in .venv_xtts.
 
@@ -213,7 +217,10 @@ def _make_tts_temp_dir() -> Path:
 
 
 class _XTTSWorker:
-    """Parent-side handle for the persistent XTTS worker subprocess."""
+    """Parent-side handle for a persistent TTS worker subprocess."""
+
+    label = "XTTS"
+    error_cls = XTTSUnavailable
 
     def __init__(self, python_exe: Path, script: Path, args: list[str], cwd: Path) -> None:
         self._python_exe = python_exe
@@ -251,13 +258,13 @@ class _XTTSWorker:
                 try:
                     msg = json.loads(line)
                 except Exception:
-                    log.debug("XTTS worker non-JSON stdout: %s", line[:300])
+                    log.debug("%s worker non-JSON stdout: %s", self.label, line[:300])
                     continue
                 if isinstance(msg, dict):
                     self._responses.put(msg)
         except Exception as exc:  # noqa: BLE001
             if not self._closed:
-                log.debug("XTTS worker stdout reader ended: %s", exc)
+                log.debug("%s worker stdout reader ended: %s", self.label, exc)
         finally:
             self._responses.put({"event": "eof"})
 
@@ -271,7 +278,7 @@ class _XTTSWorker:
                 if not text:
                     continue
                 self._stderr_tail.append(text)
-                log.debug("XTTS worker: %s", text)
+                log.debug("%s worker: %s", self.label, text)
         except Exception:  # noqa: BLE001
             pass
 
@@ -282,6 +289,7 @@ class _XTTSWorker:
         env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
         env.setdefault("TOKENIZERS_PARALLELISM", "false")
         cmd = [str(self._python_exe), str(self._script), *self._args]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -298,16 +306,17 @@ class _XTTSWorker:
             bufsize=1,
             creationflags=flags,
         )
-        threading.Thread(target=self._read_stdout, name="xtts-stdout", daemon=True).start()
-        threading.Thread(target=self._read_stderr, name="xtts-stderr", daemon=True).start()
+        name = "ellie-voice" if self.label == "ellie_voice" else "xtts"
+        threading.Thread(target=self._read_stdout, name=f"{name}-stdout", daemon=True).start()
+        threading.Thread(target=self._read_stderr, name=f"{name}-stderr", daemon=True).start()
 
         deadline = time.monotonic() + float(timeout)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.close()
-                raise XTTSUnavailable(
-                    f"XTTS worker startup timed out after {float(timeout):.0f}s{self._stderr_hint()}"
+                raise self.error_cls(
+                    f"{self.label} worker startup timed out after {float(timeout):.0f}s{self._stderr_hint()}"
                 )
             try:
                 msg = self._responses.get(timeout=min(remaining, 0.25))
@@ -315,8 +324,8 @@ class _XTTSWorker:
                 if self.proc is not None and self.proc.poll() is not None and self._responses.empty():
                     code = self.proc.returncode
                     self.close()
-                    raise XTTSUnavailable(
-                        f"XTTS worker exited during startup (code {code}){self._stderr_hint()}"
+                    raise self.error_cls(
+                        f"{self.label} worker exited during startup (code {code}){self._stderr_hint()}"
                     )
                 continue
             event = msg.get("event")
@@ -326,18 +335,18 @@ class _XTTSWorker:
             if event == "startup_error":
                 detail = f"{msg.get('error_type', 'Error')}: {msg.get('error', 'startup failed')}"
                 self.close()
-                raise XTTSUnavailable(detail)
+                raise self.error_cls(detail)
             if event == "eof":
                 self.close()
-                raise XTTSUnavailable(f"XTTS worker exited during startup{self._stderr_hint()}")
+                raise self.error_cls(f"{self.label} worker exited during startup{self._stderr_hint()}")
 
     # ---------------------------------------------------------------- synth
     def synth(self, text: str, out_path: Path, seed: int, timeout: float) -> dict:
         with self._request_lock:
             if self._closed or self.proc is None or self.proc.poll() is not None:
-                raise XTTSUnavailable("XTTS worker is not running")
+                raise self.error_cls(f"{self.label} worker is not running")
             if self.proc.stdin is None:
-                raise XTTSUnavailable("XTTS worker stdin is unavailable")
+                raise self.error_cls(f"{self.label} worker stdin is unavailable")
             self._next_id += 1
             req_id = self._next_id
             payload = {
@@ -351,29 +360,35 @@ class _XTTSWorker:
                 self.proc.stdin.write(json.dumps(payload, ensure_ascii=True) + "\n")
                 self.proc.stdin.flush()
             except Exception as exc:  # noqa: BLE001
-                raise XTTSUnavailable(f"XTTS worker write failed: {type(exc).__name__}: {exc}") from exc
+                raise self.error_cls(
+                    f"{self.label} worker write failed: {type(exc).__name__}: {exc}"
+                ) from exc
 
             deadline = time.monotonic() + float(timeout)
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise XTTSUnavailable(f"XTTS generation timed out after {float(timeout):.0f}s")
+                    raise self.error_cls(
+                        f"{self.label} generation timed out after {float(timeout):.0f}s"
+                    )
                 try:
                     msg = self._responses.get(timeout=min(remaining, 0.25))
                 except queue.Empty:
                     if self.proc.poll() is not None and self._responses.empty():
                         code = self.proc.returncode
-                        raise XTTSUnavailable(
-                            f"XTTS worker exited during generation (code {code}){self._stderr_hint()}"
+                        raise self.error_cls(
+                            f"{self.label} worker exited during generation (code {code}){self._stderr_hint()}"
                         )
                     continue
                 if msg.get("event") == "eof":
-                    raise XTTSUnavailable(f"XTTS worker exited during generation{self._stderr_hint()}")
+                    raise self.error_cls(
+                        f"{self.label} worker exited during generation{self._stderr_hint()}"
+                    )
                 if msg.get("id") != req_id:
                     continue
                 if not msg.get("ok"):
                     detail = f"{msg.get('error_type', 'Error')}: {msg.get('error', 'generation failed')}"
-                    raise XTTSUnavailable(f"{detail}{self._stderr_hint()}")
+                    raise self.error_cls(f"{detail}{self._stderr_hint()}")
                 return msg
 
     # ---------------------------------------------------------------- close
@@ -418,6 +433,13 @@ class _XTTSWorker:
                 pass
 
 
+class _EllieVoiceWorker(_XTTSWorker):
+    """Persistent GPT-SoVITS worker for Ellie's native voice."""
+
+    label = "ellie_voice"
+    error_cls = EllieVoiceUnavailable
+
+
 class TTSPlayer:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -448,6 +470,20 @@ class TTSPlayer:
         # Reasons another workload currently needs VRAM (e.g. "qwen", "app:godot").
         self._vram_holders: set[str] = set()
 
+        # Native Ellie voice (GPT-SoVITS v2Pro) state.
+        self._ellie_enabled = bool(getattr(config, "ELLIE_VOICE_ENABLED", True))
+        self._ellie_state = "idle"
+        self._ellie_error: str | None = None
+        self._ellie_info: dict = {}
+        self._ellie_worker: _EllieVoiceWorker | None = None
+        self._ellie_ready_event = threading.Event()
+        self._ellie_thread: threading.Thread | None = None
+        self._ellie_loaded_once = False
+        self._ellie_reload_pending = False
+        self._ellie_load_gen = 0
+        self._ellie_busy = 0
+        self._ellie_previous_mode = "xtts"
+
     # -------------------------------------------------------------- control
     @property
     def epoch(self) -> int:
@@ -475,19 +511,46 @@ class TTSPlayer:
         with self._lock:
             return self._voice_locked
 
+    @property
+    def ellie_voice_state(self) -> str:
+        with self._lock:
+            return self._ellie_state
+
+    @property
+    def ellie_voice_info(self) -> dict:
+        with self._lock:
+            return dict(self._ellie_info)
+
+    @property
+    def ellie_voice_error(self) -> str | None:
+        with self._lock:
+            return self._ellie_error
+
     def set_voice_mode(self, mode: str, *, locked: bool) -> None:
         normalized = str(mode or "").strip().lower()
-        if normalized not in {"edge", "xtts"}:
+        if normalized not in {"edge", "xtts", "ellie_voice"}:
             raise ValueError(f"unsupported voice mode: {mode!r}")
         with self._lock:
+            if (
+                normalized == "ellie_voice"
+                and self._voice_mode != "ellie_voice"
+                and self._voice_mode in {"edge", "xtts"}
+            ):
+                self._ellie_previous_mode = self._voice_mode
             self._voice_mode = normalized
             self._voice_locked = bool(locked)
 
     def _should_use_xtts(self) -> bool:
         with self._lock:
-            return self._xtts_enabled and not (
-                self._voice_mode == "edge" and self._voice_locked
+            return (
+                self._xtts_enabled
+                and self._voice_mode != "ellie_voice"
+                and not (self._voice_mode == "edge" and self._voice_locked)
             )
+
+    def _should_use_ellie_voice(self) -> bool:
+        with self._lock:
+            return self._ellie_enabled and self._voice_mode == "ellie_voice"
 
     def set_error_listener(self, callback: Callable[[str], None] | None) -> None:
         """Register a UI callback invoked when XTTS fails and Edge TTS is used."""
@@ -544,63 +607,395 @@ class TTSPlayer:
             log.info("Unloading XTTS worker.")
             worker.close()
 
-    def acquire_vram(self, reason: str) -> bool:
-        """Yield XTTS's VRAM to another workload (Qwen, Godot/game).
+    # ------------------------------------------------------ Ellie voice warm
+    def _ellie_detach_worker_locked(self) -> _EllieVoiceWorker | None:
+        """Detach the current Ellie voice worker (caller holds self._lock)."""
+        worker = self._ellie_worker
+        self._ellie_worker = None
+        self._ellie_state = "idle"
+        self._ellie_ready_event.set()
+        self._ellie_info = {}
+        self._ellie_thread = None
+        return worker
 
-        Registers ``reason`` as a VRAM holder. If XTTS is ready and idle it is
-        unloaded immediately; if it is mid-speech the unload happens at the end
-        of the current reply. XTTS will stay unloaded (Edge TTS fallback is used
-        for any speech) until every holder calls :meth:`release_vram`.
+    def unload_ellie_voice(self) -> None:
+        """Manually close the Ellie voice worker and free VRAM."""
+        worker: _EllieVoiceWorker | None = None
+        with self._lock:
+            self._ellie_load_gen += 1
+            self._ellie_reload_pending = False
+            worker = self._ellie_detach_worker_locked()
+        if worker is not None:
+            log.info("Unloading Ellie voice worker.")
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def preload_ellie_voice(self) -> None:
+        """Start loading the GPT-SoVITS worker once in the background."""
+        if not self._ellie_enabled:
+            return
+        thread: threading.Thread | None = None
+        with self._lock:
+            if self._closed or self._ellie_state not in {"idle", "failed"}:
+                return
+            if self._vram_holders:
+                self._ellie_reload_pending = True
+                log.info(
+                    "Ellie voice preload deferred; VRAM reserved for %s.",
+                    ", ".join(sorted(self._vram_holders)),
+                )
+                return
+            self._ellie_state = "loading"
+            self._ellie_error = None
+            self._ellie_ready_event.clear()
+            self._ellie_load_gen += 1
+            gen = self._ellie_load_gen
+            thread = threading.Thread(
+                target=self._ellie_start_worker,
+                args=(gen,),
+                name="ellie-voice-preload",
+                daemon=True,
+            )
+            self._ellie_thread = thread
+        thread.start()
+
+    def load_ellie_voice_and_wait(self, timeout: float | None = None) -> bool:
+        """Start or join Ellie voice loading and report whether it became ready."""
+        if not self._ellie_enabled:
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            state = self._ellie_state
+        if state in {"idle", "failed"}:
+            self.preload_ellie_voice()
+        with self._lock:
+            if self._ellie_state == "ready" and self._ellie_worker is not None:
+                return True
+            if self._ellie_state != "loading":
+                return False
+        wait_seconds = (
+            float(config.ELLIE_VOICE_READY_TIMEOUT_SECONDS)
+            if timeout is None
+            else float(timeout)
+        )
+        if not self._ellie_ready_event.wait(timeout=max(0.0, wait_seconds)):
+            return False
+        with self._lock:
+            return self._ellie_state == "ready" and self._ellie_worker is not None
+
+    def _ellie_start_worker(self, gen: int) -> None:
+        started = time.perf_counter()
+        candidate: _EllieVoiceWorker | None = None
+        failure: str | None = None
+        info: dict = {}
+        with self._lock:
+            was_reload = bool(self._ellie_reload_pending and self._ellie_loaded_once)
+        try:
+            python_exe = Path(config.ELLIE_VOICE_PYTHON)
+            script = Path(config.ELLIE_VOICE_WORKER_SCRIPT)
+            repo = Path(config.ELLIE_VOICE_REPO)
+            sovits_ckpt = Path(config.ELLIE_VOICE_SOVITS_CKPT)
+            gpt_ckpt = Path(config.ELLIE_VOICE_GPT_CKPT)
+            ref_audio = Path(config.ELLIE_VOICE_REF_AUDIO)
+            bert_dir = Path(config.ELLIE_VOICE_BERT_DIR)
+            hubert_dir = Path(config.ELLIE_VOICE_HUBERT_DIR)
+            for label, path in (
+                ("Ellie voice python", python_exe),
+                ("Ellie voice worker script", script),
+                ("GPT-SoVITS repo", repo),
+                ("SoVITS checkpoint", sovits_ckpt),
+                ("GPT checkpoint", gpt_ckpt),
+                ("reference audio", ref_audio),
+                ("BERT directory", bert_dir),
+                ("HuBERT directory", hubert_dir),
+            ):
+                if not path.exists():
+                    raise FileNotFoundError(f"{label} not found: {path}")
+            args = [
+                "--repo", str(repo),
+                "--sovits", str(sovits_ckpt),
+                "--gpt", str(gpt_ckpt),
+                "--ref-audio", str(ref_audio),
+                "--prompt-text", str(config.ELLIE_VOICE_PROMPT_TEXT),
+                "--prompt-lang", str(config.ELLIE_VOICE_PROMPT_LANG),
+                "--text-lang", str(config.ELLIE_VOICE_TEXT_LANG),
+                "--bert-dir", str(bert_dir),
+                "--hubert-dir", str(hubert_dir),
+                "--device", "cuda",
+                "--is-half",
+                "--top-k", str(config.ELLIE_VOICE_TOP_K),
+                "--top-p", str(config.ELLIE_VOICE_TOP_P),
+                "--temperature", str(config.ELLIE_VOICE_TEMPERATURE),
+                "--split-method", str(config.ELLIE_VOICE_TEXT_SPLIT_METHOD),
+                "--batch-size", str(config.ELLIE_VOICE_BATCH_SIZE),
+                "--speed-factor", str(config.ELLIE_VOICE_SPEED_FACTOR),
+                "--repetition-penalty", str(config.ELLIE_VOICE_REPETITION_PENALTY),
+            ]
+            if not bool(config.ELLIE_VOICE_PARALLEL_INFER):
+                args.append("--no-parallel-infer")
+            candidate = _EllieVoiceWorker(python_exe, script, args, repo)
+            with self._lock:
+                if self._closed or gen != self._ellie_load_gen or self._ellie_state != "loading":
+                    raise EllieVoiceUnavailable("startup cancelled")
+                self._ellie_worker = candidate
+            candidate.start(timeout=float(config.ELLIE_VOICE_STARTUP_TIMEOUT_SECONDS))
+            info = dict(candidate.info)
+            info["startup_seconds"] = round(time.perf_counter() - started, 2)
+            info["was_reload"] = was_reload
+        except Exception as exc:  # noqa: BLE001
+            failure = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, EllieVoiceUnavailable):
+                failure = str(exc)
+
+        closed = False
+        stale = False
+        with self._lock:
+            closed = self._closed
+            stale = gen != self._ellie_load_gen or self._ellie_state != "loading"
+            if failure is None and not closed and not stale and candidate is not None:
+                self._ellie_worker = candidate
+                self._ellie_info = info
+                self._ellie_state = "ready"
+                self._ellie_error = None
+                self._ellie_loaded_once = True
+                self._ellie_reload_pending = False
+            elif not stale:
+                self._ellie_state = "failed"
+                self._ellie_error = failure or "Ellie voice unavailable"
+                self._ellie_reload_pending = False
+                if self._ellie_worker is candidate:
+                    self._ellie_worker = None
+            if not stale or closed:
+                self._ellie_ready_event.set()
+        if stale:
+            if candidate is not None:
+                try:
+                    candidate.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            log.debug("Discarding stale Ellie voice startup result: %s", failure or "ok")
+            return
+        if failure is not None or closed:
+            if candidate is not None:
+                try:
+                    candidate.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if not closed:
+                reason = failure or "Ellie voice unavailable"
+                log.error("Ellie voice unavailable: %s - falling back to previous TTS.", reason)
+                self._notify_engine_error(
+                    f"Ellie voice unavailable: {reason} - using previous TTS"
+                )
+            else:
+                log.debug("Ellie voice startup cancelled during shutdown: %s", failure)
+        else:
+            log.info(
+                "Ellie voice ready in %.2fs (import=%ss, model load=%ss, peak=%s MiB).",
+                info.get("startup_seconds"),
+                info.get("import_seconds"),
+                info.get("model_load_seconds"),
+                info.get("vram_peak_allocated_mib"),
+            )
+
+    def _ensure_ellie_ready(self) -> _EllieVoiceWorker:
+        if not self._ellie_enabled:
+            raise EllieVoiceUnavailable("Ellie voice is disabled")
+        with self._lock:
+            if self._closed:
+                raise EllieVoiceUnavailable("Speech output is closed")
+            if self._vram_holders:
+                raise EllieVoiceUnavailable(
+                    "VRAM is reserved for " + ", ".join(sorted(self._vram_holders))
+                )
+            state = self._ellie_state
+        if state == "idle":
+            self.preload_ellie_voice()
+        with self._lock:
+            if self._ellie_state == "idle":
+                raise EllieVoiceUnavailable(
+                    "Ellie voice load deferred; VRAM is reserved for "
+                    + ", ".join(sorted(self._vram_holders))
+                )
+            if self._ellie_state == "failed":
+                # Do not silently retry a failed load on every reply; an explicit
+                # switch to Ellie voice (or VRAM release after an unload) reloads.
+                raise EllieVoiceUnavailable(self._ellie_error or "Ellie voice unavailable")
+        if not self._ellie_ready_event.wait(
+            timeout=float(config.ELLIE_VOICE_READY_TIMEOUT_SECONDS)
+        ):
+            raise EllieVoiceUnavailable(
+                f"Ellie voice was not ready after {float(config.ELLIE_VOICE_READY_TIMEOUT_SECONDS):.0f}s"
+            )
+        with self._lock:
+            if self._closed:
+                raise EllieVoiceUnavailable("Speech output is closed")
+            if self._ellie_state == "ready" and self._ellie_worker is not None:
+                return self._ellie_worker
+            raise EllieVoiceUnavailable(self._ellie_error or "Ellie voice unavailable")
+
+    def _fail_ellie_voice(self, reason: str) -> None:
+        worker: _EllieVoiceWorker | None
+        with self._lock:
+            worker = self._ellie_worker
+            self._ellie_worker = None
+            self._ellie_state = "failed"
+            self._ellie_error = reason
+            self._ellie_reload_pending = False
+            self._ellie_load_gen += 1
+            self._ellie_ready_event.set()
+        if worker is not None:
+            log.warning("Stopping Ellie voice worker after error: %s", reason)
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _ellie_synth(
+        self, worker: _EllieVoiceWorker, sentence: str, out_path: Path, seed: int
+    ) -> dict:
+        try:
+            result = worker.synth(
+                sentence,
+                out_path,
+                seed,
+                timeout=float(config.ELLIE_VOICE_REQUEST_TIMEOUT_SECONDS),
+            )
+            if not out_path.is_file() or out_path.stat().st_size == 0:
+                raise EllieVoiceUnavailable("Ellie voice returned no audio")
+            return result
+        except EllieVoiceUnavailable as exc:
+            reason = str(exc) or "Ellie voice synthesis failed"
+            self._fail_ellie_voice(reason)
+            raise EllieVoiceUnavailable(reason) from exc
+        except Exception as exc:  # noqa: BLE001
+            reason = f"{type(exc).__name__}: {exc}"
+            self._fail_ellie_voice(reason)
+            raise EllieVoiceUnavailable(reason) from exc
+
+    def acquire_vram(self, reason: str) -> bool:
+        """Yield active TTS VRAM to another workload (Qwen, Godot/game).
+
+        Registers ``reason`` as a VRAM holder. If XTTS or the native Ellie
+        voice is ready and idle it is unloaded immediately; if it is mid-speech
+        the unload happens at the end of the current reply. The unloaded engine
+        stays down (fallback TTS is used) until every holder calls
+        :meth:`release_vram`.
         """
         reason = str(reason or "gpu").strip() or "gpu"
-        worker: _XTTSWorker | None = None
-        aborted_loading = False
+        xtts_worker: _XTTSWorker | None = None
+        ellie_worker: _EllieVoiceWorker | None = None
+        xtts_aborted = False
+        ellie_aborted = False
+        released = False
         with self._lock:
             self._vram_holders.add(reason)
-            if self._closed or not self._xtts_enabled:
+            if self._closed:
                 return False
-            if self._xtts_state == "loading":
-                # Cancel the in-flight load; the startup thread will discard its
-                # result because the generation no longer matches.
-                self._xtts_reload_pending = True
-                self._xtts_load_gen += 1
-                worker = self._detach_worker_locked()
-                aborted_loading = True
-            elif self._xtts_state == "ready":
-                self._xtts_reload_pending = True
-                if self._xtts_busy > 0 or self._playing:
-                    # Deferred until speak() finishes; the holder is recorded.
-                    log.info("XTTS will be unloaded after speech for %s.", reason)
-                    return False
-                self._xtts_load_gen += 1
-                worker = self._detach_worker_locked()
-            else:
+            ellie_enabled = bool(getattr(self, "_ellie_enabled", False))
+            if not self._xtts_enabled and not ellie_enabled:
                 return False
-        if worker is not None:
+            if self._xtts_enabled:
+                if self._xtts_state == "loading":
+                    # Cancel the in-flight load; the startup thread will discard its
+                    # result because the generation no longer matches.
+                    self._xtts_reload_pending = True
+                    self._xtts_load_gen += 1
+                    xtts_worker = self._detach_worker_locked()
+                    xtts_aborted = True
+                    released = True
+                elif self._xtts_state == "ready":
+                    self._xtts_reload_pending = True
+                    if self._xtts_busy > 0 or self._playing:
+                        # Deferred until speak() finishes; the holder is recorded.
+                        log.info("XTTS will be unloaded after speech for %s.", reason)
+                        return False
+                    self._xtts_load_gen += 1
+                    xtts_worker = self._detach_worker_locked()
+                    released = True
+            if ellie_enabled:
+                ellie_state = getattr(self, "_ellie_state", "idle")
+                if ellie_state == "loading":
+                    self._ellie_reload_pending = True
+                    self._ellie_load_gen += 1
+                    ellie_worker = self._ellie_detach_worker_locked()
+                    ellie_aborted = True
+                    released = True
+                elif ellie_state == "ready":
+                    self._ellie_reload_pending = True
+                    if getattr(self, "_ellie_busy", 0) > 0 or self._playing:
+                        log.info("Ellie voice will be unloaded after speech for %s.", reason)
+                        return False
+                    self._ellie_load_gen += 1
+                    ellie_worker = self._ellie_detach_worker_locked()
+                    released = True
+        if xtts_worker is not None:
             before = self.get_vram_mib()
             log.info(
                 "Releasing XTTS VRAM for %s (%s)...",
                 reason,
-                "aborting in-flight load" if aborted_loading else "unloading worker",
+                "aborting in-flight load" if xtts_aborted else "unloading worker",
             )
-            worker.close()
+            xtts_worker.close()
             after = self.get_vram_mib()
             if before or after:
                 log.info("VRAM after XTTS release for %s: %.0f -> %.0f MiB.", reason, before, after)
-        return True
+        if ellie_worker is not None:
+            before = self.get_vram_mib()
+            log.info(
+                "Releasing Ellie voice VRAM for %s (%s)...",
+                reason,
+                "aborting in-flight load" if ellie_aborted else "unloading worker",
+            )
+            try:
+                ellie_worker.close()
+            except Exception:  # noqa: BLE001
+                pass
+            after = self.get_vram_mib()
+            if before or after:
+                log.info(
+                    "VRAM after Ellie voice release for %s: %.0f -> %.0f MiB.",
+                    reason,
+                    before,
+                    after,
+                )
+        return released
 
     def release_vram(self, reason: str) -> bool:
-        """Release a VRAM hold; auto-reload XTTS once no holders remain."""
+        """Release a VRAM hold; auto-reload the selected voice once no holders remain."""
         reason = str(reason or "gpu").strip() or "gpu"
-        should_reload = False
+        should_reload_xtts = False
+        should_reload_ellie = False
         with self._lock:
             if reason not in self._vram_holders:
                 return False
             self._vram_holders.discard(reason)
-            if self._vram_holders or self._closed or not self._xtts_enabled:
+            if self._vram_holders or self._closed:
                 return False
-            should_reload = self._xtts_reload_pending and self._xtts_state == "idle"
-        if should_reload:
+            ellie_enabled = bool(getattr(self, "_ellie_enabled", False))
+            ellie_pending = (
+                ellie_enabled
+                and bool(getattr(self, "_ellie_reload_pending", False))
+                and getattr(self, "_ellie_state", "idle") == "idle"
+            )
+            xtts_pending = (
+                bool(self._xtts_enabled)
+                and bool(self._xtts_reload_pending)
+                and self._xtts_state == "idle"
+            )
+            mode = getattr(self, "_voice_mode", "xtts")
+            if ellie_pending and (mode == "ellie_voice" or not xtts_pending):
+                should_reload_ellie = True
+            elif xtts_pending and mode != "ellie_voice":
+                should_reload_xtts = True
+        if should_reload_ellie:
+            log.info("VRAM released by %s; auto-reloading Ellie voice.", reason)
+            self.preload_ellie_voice()
+            return True
+        if should_reload_xtts:
             log.info("VRAM released by %s; auto-reloading XTTS.", reason)
             self.preload()
             return True
@@ -983,12 +1378,14 @@ class TTSPlayer:
 
         start = time.perf_counter()
         sentences = split_sentences(clean)
-        use_xtts = self._should_use_xtts()
+        use_ellie = self._should_use_ellie_voice()
+        use_xtts = self._should_use_xtts() if not use_ellie else False
         stats: dict = {
             "text": clean,
-            "engine": "xtts" if use_xtts else "edge",
+            "engine": "ellie_voice" if use_ellie else ("xtts" if use_xtts else "edge"),
             "sentences": [],
             "xtts_error": None,
+            "ellie_error": None,
             "first_audio_seconds": None,
             "total_seconds": None,
             "completed": False,
@@ -1010,8 +1407,263 @@ class TTSPlayer:
                 if value is not None:
                     stats[key] = value
 
+        def apply_ellie_info(info: dict) -> None:
+            stats["model_load_seconds"] = info.get("model_load_seconds")
+            stats["import_seconds"] = info.get("import_seconds")
+            if info.get("was_reload"):
+                stats["ellie_reload_seconds"] = info.get("startup_seconds")
+            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                value = info.get(key)
+                if value is not None:
+                    stats[key] = value
+
         try:
-            if use_xtts:
+            if use_ellie:
+                with self._lock:
+                    self._ellie_busy += 1
+                ellie_busy_released = False
+                ellie_busy_lock = threading.Lock()
+                ellie_state_lock = threading.Lock()
+                ellie_producer_detached = False
+                ellie_producer_done = False
+
+                def release_ellie_busy() -> None:
+                    nonlocal ellie_busy_released
+                    with ellie_busy_lock:
+                        if ellie_busy_released:
+                            return
+                        ellie_busy_released = True
+                    ellie_worker_to_close: _EllieVoiceWorker | None = None
+                    ellie_holders: tuple[str, ...] = ()
+                    with self._lock:
+                        self._ellie_busy = max(0, self._ellie_busy - 1)
+                        if (
+                            self._vram_holders
+                            and self._ellie_busy == 0
+                            and self._ellie_state == "ready"
+                            and self._ellie_worker is not None
+                        ):
+                            self._ellie_reload_pending = True
+                            self._ellie_load_gen += 1
+                            ellie_worker_to_close = self._ellie_detach_worker_locked()
+                            ellie_holders = tuple(sorted(self._vram_holders))
+                    if ellie_worker_to_close is not None:
+                        log.info(
+                            "Ellie voice unloaded after speech for %s; will reload when VRAM is released.",
+                            ", ".join(ellie_holders),
+                        )
+                        ellie_worker_to_close.close()
+
+                ellie_cancel_event = threading.Event()
+                ellie_prefetch: "queue.Queue[tuple]" = queue.Queue()
+                ellie_permit = threading.Semaphore(0)
+                ellie_producer: threading.Thread | None = None
+                ellie_producer_started = False
+                ellie_prev_play_end: float | None = None
+
+                def ellie_drain_prefetch() -> None:
+                    while True:
+                        try:
+                            queued = ellie_prefetch.get_nowait()
+                        except queue.Empty:
+                            break
+                        if queued[0] == "item":
+                            try:
+                                queued[2]["path"].unlink(missing_ok=True)
+                            except OSError:
+                                pass
+
+                def ellie_synth_sentence(idx: int) -> tuple[str, int, dict]:
+                    sentence = sentences[idx]
+                    seed = secrets.randbelow(2**31 - 1) + 1
+                    out_path = self._temp_dir / f"ellie_voice_{os.getpid()}_{uuid.uuid4().hex}.wav"
+                    t_gen = time.perf_counter()
+                    try:
+                        result = self._ellie_synth(ellie_worker, sentence, out_path, seed)
+                    except EllieVoiceUnavailable:
+                        try:
+                            out_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    synth_end = time.perf_counter()
+                    trim_info = trim_wav_silence(out_path)
+                    entry = {
+                        "text": sentence,
+                        "engine": "ellie_voice",
+                        "seed": seed,
+                        "generate_seconds": round(synth_end - t_gen, 3),
+                        "synth_seconds": result.get("seconds"),
+                        "first_audio_worker_seconds": result.get("first_audio_seconds"),
+                        "audio_seconds": trim_info.get("audio_seconds", result.get("audio_seconds")),
+                        "synth_start": round(t_gen - start, 3),
+                        "synth_end": round(synth_end - start, 3),
+                    }
+                    for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                        value = result.get(key)
+                        if value is not None:
+                            entry[key] = value
+                    if trim_info:
+                        entry["trim_lead_ms"] = trim_info.get("lead_removed_ms")
+                        entry["trim_tail_ms"] = trim_info.get("tail_removed_ms")
+                    return ("item", idx, {"entry": entry, "path": out_path})
+
+                def ellie_producer_run() -> None:
+                    try:
+                        for idx in range(len(sentences)):
+                            if idx > 0:
+                                while not ellie_permit.acquire(timeout=0.05):
+                                    if ellie_cancel_event.is_set() or stop_event.is_set():
+                                        return
+                            if ellie_cancel_event.is_set() or stop_event.is_set():
+                                return
+                            try:
+                                msg = ellie_synth_sentence(idx)
+                            except EllieVoiceUnavailable as exc:
+                                if not (ellie_cancel_event.is_set() or stop_event.is_set()):
+                                    ellie_prefetch.put(("error", idx, exc))
+                                return
+                            if ellie_cancel_event.is_set() or stop_event.is_set():
+                                try:
+                                    msg[2]["path"].unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                return
+                            ellie_prefetch.put(msg)
+                    finally:
+                        call_release = False
+                        with ellie_state_lock:
+                            if ellie_producer_detached:
+                                call_release = True
+                            else:
+                                ellie_producer_done = True
+                        if call_release:
+                            ellie_drain_prefetch()
+                            release_ellie_busy()
+
+                try:
+                    try:
+                        ellie_worker = self._ensure_ellie_ready()
+                        info = dict(ellie_worker.info)
+                        apply_ellie_info(info)
+                        if info.get("was_reload"):
+                            log.info(
+                                "Ellie voice reloaded on demand in %.2fs before speech (model load=%ss, peak=%s MiB).",
+                                time.perf_counter() - start,
+                                info.get("model_load_seconds"),
+                                info.get("vram_peak_allocated_mib"),
+                            )
+
+                        ellie_producer = threading.Thread(
+                            target=ellie_producer_run,
+                            name="ellie-voice-prefetch",
+                            daemon=True,
+                        )
+                        ellie_producer.start()
+                        ellie_producer_started = True
+
+                        while next_index < len(sentences):
+                            if stop_event.is_set() or ellie_cancel_event.is_set() or self._closed:
+                                return False
+                            msg = None
+                            while msg is None:
+                                if stop_event.is_set() or ellie_cancel_event.is_set() or self._closed:
+                                    return False
+                                try:
+                                    msg = ellie_prefetch.get(timeout=0.05)
+                                except queue.Empty:
+                                    continue
+                            kind, idx, payload = msg
+                            if kind == "error":
+                                next_index = idx
+                                raise payload
+                            ellie_permit.release()
+                            entry = payload["entry"]
+                            out_path: Path = payload["path"]
+                            entry["play_start"] = None
+                            entry["play_end"] = None
+                            entry["gap_ms"] = None
+                            stats["sentences"].append(entry)
+                            for key in ("vram_peak_allocated_mib", "vram_peak_reserved_mib"):
+                                value = entry.get(key)
+                                if value is not None:
+                                    prev = stats.get(key)
+                                    stats[key] = value if prev is None else max(prev, value)
+                            if stop_event.is_set() or ellie_cancel_event.is_set() or self._closed:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                return False
+
+                            def mark_ellie_play_start(entry: dict = entry) -> None:
+                                entry["play_start"] = round(time.perf_counter() - start, 3)
+                                mark_audio_start()
+
+                            try:
+                                ok = self._play_file(out_path, stop_event, mark_ellie_play_start)
+                            finally:
+                                try:
+                                    out_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                            t_end = time.perf_counter()
+                            entry["play_end"] = round(t_end - start, 3)
+                            if entry.get("play_start") is not None:
+                                if ellie_prev_play_end is None:
+                                    entry["gap_ms"] = 0
+                                else:
+                                    entry["gap_ms"] = max(
+                                        0,
+                                        int(round((entry["play_start"] - ellie_prev_play_end) * 1000)),
+                                    )
+                                log.info(
+                                    "Ellie voice sentence %d/%d timings: synth_start=%.3f synth_end=%.3f "
+                                    "play_start=%.3f play_end=%.3f gap_ms=%d",
+                                    idx + 1,
+                                    len(sentences),
+                                    entry["synth_start"],
+                                    entry["synth_end"],
+                                    entry["play_start"],
+                                    entry["play_end"],
+                                    entry["gap_ms"],
+                                )
+                                ellie_prev_play_end = entry["play_end"]
+                            if not ok or stop_event.is_set() or ellie_cancel_event.is_set():
+                                return False
+                            next_index = idx + 1
+                        stats["engine"] = "ellie_voice"
+                        completed = True
+                    except EllieVoiceUnavailable as exc:
+                        reason = str(exc) or "Ellie voice unavailable"
+                        stats["ellie_error"] = reason
+                        previous = getattr(self, "_ellie_previous_mode", "xtts")
+                        fallback_label = "XTTS" if previous == "xtts" else "Edge TTS"
+                        log.warning(
+                            "Ellie voice error (%s); falling back to %s for remaining text.",
+                            reason,
+                            fallback_label,
+                        )
+                        self._notify_engine_error(
+                            f"Ellie voice error: {reason} - using {fallback_label}"
+                        )
+                        # Fall back to the engine used before Ellie voice when no
+                        # audio has played yet; otherwise Edge handles the rest.
+                        if previous == "xtts" and next_index == 0 and self._xtts_enabled:
+                            use_xtts = True
+                finally:
+                    ellie_cancel_event.set()
+                    with ellie_state_lock:
+                        if ellie_producer_started and not ellie_producer_done:
+                            ellie_producer_detached = True
+                            ellie_release_here = False
+                        else:
+                            ellie_release_here = True
+                    if ellie_release_here:
+                        ellie_drain_prefetch()
+                        release_ellie_busy()
+
+            if not completed and use_xtts:
                 with self._lock:
                     self._xtts_busy += 1
                 busy_released = False
@@ -1283,13 +1935,31 @@ class TTSPlayer:
             self._xtts_state = "idle"
             self._xtts_ready_event.set()
             thread = self._xtts_thread
+            self._ellie_load_gen += 1
+            self._ellie_reload_pending = False
+            ellie_worker = self._ellie_worker
+            self._ellie_worker = None
+            self._ellie_state = "idle"
+            self._ellie_ready_event.set()
+            ellie_thread = self._ellie_thread
         if worker is not None:
             try:
                 worker.close()
             except Exception:  # noqa: BLE001
                 pass
+        if ellie_worker is not None:
+            try:
+                ellie_worker.close()
+            except Exception:  # noqa: BLE001
+                pass
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.5)
+        if (
+            ellie_thread is not None
+            and ellie_thread.is_alive()
+            and ellie_thread is not threading.current_thread()
+        ):
+            ellie_thread.join(timeout=1.5)
         if pygame is not None:
             try:
                 if pygame.mixer.get_init():

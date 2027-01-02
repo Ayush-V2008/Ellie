@@ -308,6 +308,51 @@ XTTS_STARTUP_TIMEOUT_SECONDS = 120.0
 XTTS_READY_TIMEOUT_SECONDS = 120.0
 XTTS_REQUEST_TIMEOUT_SECONDS = 60.0
 
+# Native Ellie voice: GPT-SoVITS v2Pro fine-tune of Ellie's voice, isolated under
+# C:\EllieVoice (separate repo, interpreter and pretrained assets). Runs in its
+# own warm worker; only selected by an explicit voice switch. Missing files or
+# inference errors fall back to the previous TTS engine / Edge TTS.
+ELLIE_VOICE_ENABLED = (os.getenv("ELLIE_VOICE_ENABLED") or "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
+ELLIE_VOICE_ROOT = Path(
+    os.getenv("ELLIE_VOICE_ROOT") or r"C:\EllieVoice"
+).expanduser().resolve()
+ELLIE_VOICE_PYTHON = Path(
+    os.getenv("ELLIE_VOICE_PYTHON") or (ELLIE_VOICE_ROOT / "venv" / "Scripts" / "python.exe")
+)
+ELLIE_VOICE_REPO = Path(
+    os.getenv("ELLIE_VOICE_REPO") or (ELLIE_VOICE_ROOT / "GPT-SoVITS")
+).expanduser().resolve()
+ELLIE_VOICE_WORKER_SCRIPT = BASE_DIR / "scripts" / "ellie_voice_worker.py"
+ELLIE_VOICE_MODEL_DIR = BASE_DIR / "models" / "ellie_voice"
+ELLIE_VOICE_SOVITS_CKPT = ELLIE_VOICE_MODEL_DIR / "ellie_e8_s208.pth"
+ELLIE_VOICE_GPT_CKPT = ELLIE_VOICE_MODEL_DIR / "ellie-e15.ckpt"
+ELLIE_VOICE_REF_AUDIO = ELLIE_VOICE_MODEL_DIR / "clip_001.wav"
+ELLIE_VOICE_PROMPT_TEXT = (
+    "Hey, take a breath and sit down for a minute; "
+    "you have been pushing yourself too hard today."
+)
+ELLIE_VOICE_PROMPT_LANG = "en"
+ELLIE_VOICE_TEXT_LANG = "en"
+ELLIE_VOICE_BERT_DIR = ELLIE_VOICE_REPO / "GPT_SoVITS" / "pretrained_models" / "chinese-roberta-wwm-ext-large"
+ELLIE_VOICE_HUBERT_DIR = ELLIE_VOICE_REPO / "GPT_SoVITS" / "pretrained_models" / "chinese-hubert-base"
+ELLIE_VOICE_TOP_K = 5
+ELLIE_VOICE_TOP_P = 1
+ELLIE_VOICE_TEMPERATURE = 1
+ELLIE_VOICE_TEXT_SPLIT_METHOD = "cut5"
+ELLIE_VOICE_BATCH_SIZE = 1
+ELLIE_VOICE_SPEED_FACTOR = 1.0
+ELLIE_VOICE_RETURN_FRAGMENT = False
+ELLIE_VOICE_PARALLEL_INFER = True
+ELLIE_VOICE_REPETITION_PENALTY = 1.35
+ELLIE_VOICE_STARTUP_TIMEOUT_SECONDS = 180.0
+ELLIE_VOICE_READY_TIMEOUT_SECONDS = 180.0
+ELLIE_VOICE_REQUEST_TIMEOUT_SECONDS = 90.0
+
 # ---------------------------------------------------------------------------
 # Local commands
 # ---------------------------------------------------------------------------

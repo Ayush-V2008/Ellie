@@ -2243,10 +2243,18 @@ class EllieAssistant:
             current=current,
             locked=bool(self.tts.voice_locked),
         )
-        if requested == current and (
-            requested != "xtts" or self.tts.xtts_state == "ready"
-        ):
-            reply = "Already on Edge." if requested == "edge" else "I'm already in my real voice."
+        ellie_state = getattr(self.tts, "ellie_voice_state", "idle")
+        already_active = requested == current and (
+            (requested != "xtts" or self.tts.xtts_state == "ready")
+            and (requested != "ellie_voice" or ellie_state == "ready")
+        )
+        if already_active:
+            if requested == "edge":
+                reply = "Already on Edge."
+            elif requested == "ellie_voice":
+                reply = "I'm already using my own voice."
+            else:
+                reply = "I'm already in my real voice."
             self.hud.set_reply(reply)
             print(f"Ellie (voice): {reply}")
             if user_text:
@@ -2255,6 +2263,8 @@ class EllieAssistant:
             return
         if requested == "edge":
             self._voice_switch_to_edge(gen, user_text=user_text, source=source)
+        elif requested == "ellie_voice":
+            self._voice_switch_to_ellie_voice(gen, user_text=user_text, source=source)
         else:
             self._voice_switch_to_xtts(gen, user_text=user_text, source=source)
 
@@ -2271,15 +2281,21 @@ class EllieAssistant:
         if user_text:
             self._log_chat_exchange(user_text, reply, source)
 
-        # c. Only after speech finishes, unload XTTS and free GPU memory.
+        # c. Only after speech finishes, unload GPU TTS workers and free VRAM.
         vram_before = self.tts.get_vram_mib()
         try:
             self.tts.unload_xtts()
         except Exception:  # noqa: BLE001
             log.exception("VOICE_SWITCH failed to unload XTTS")
+        try:
+            unload_ellie = getattr(self.tts, "unload_ellie_voice", None)
+            if callable(unload_ellie):
+                unload_ellie()
+        except Exception:  # noqa: BLE001
+            log.exception("VOICE_SWITCH failed to unload Ellie voice")
         vram_after = self.tts.get_vram_mib()
         log.info(
-            "VOICE_SWITCH edge; XTTS unloaded (VRAM %.0f -> %.0f MiB).",
+            "VOICE_SWITCH edge; GPU TTS workers unloaded (VRAM %.0f -> %.0f MiB).",
             vram_before,
             vram_after,
         )
@@ -2299,12 +2315,26 @@ class EllieAssistant:
         except Exception:  # noqa: BLE001
             log.debug("TTS stop failed before XTTS switch", exc_info=True)
 
-        # b. Speak in Edge (current voice mode is Edge).
+        came_from_ellie = self.tts.voice_mode == "ellie_voice"
+
+        # b. Speak in the current voice (Edge or Ellie) before switching.
         self._speak_voice_transition_line("Loading my real voice, give me a sec.", gen)
         if self._shutdown.is_set():
             return
 
-        # c. Load/warm XTTS with the existing worker loader and voice_config.json.
+        # c. Release the native Ellie worker before loading XTTS to avoid two
+        # GPU models resident at once.
+        if came_from_ellie:
+            try:
+                unload_ellie = getattr(self.tts, "unload_ellie_voice", None)
+                if callable(unload_ellie):
+                    unload_ellie()
+            except Exception:  # noqa: BLE001
+                log.exception("VOICE_SWITCH failed to unload Ellie voice before XTTS")
+            self.tts.set_voice_mode("edge", locked=True)
+            self._sync_voice_hud()
+
+        # d. Load/warm XTTS with the existing worker loader and voice_config.json.
         self.hud.set_status("Loading", "Loading XTTS voice...")
         self._sync_voice_hud()
         try:
@@ -2317,7 +2347,10 @@ class EllieAssistant:
         if not loaded:
             log.error("VOICE_SWITCH xtts failed; staying locked on Edge.")
             if not self._shutdown.is_set() and gen == self._current_gen():
+                if not came_from_ellie:
+                    self.tts.set_voice_mode("edge", locked=True)
                 reply = "I couldn't load my real voice. Staying on Edge."
+                self._sync_voice_hud()
                 self._speak_voice_transition_line(reply, gen)
                 if user_text:
                     self._log_chat_exchange(user_text, reply, source)
@@ -2325,12 +2358,85 @@ class EllieAssistant:
                 self._start_followup(gen)
             return
 
-        # d. Unlock in XTTS mode (RAM only).
+        # e. Unlock in XTTS mode (RAM only).
         self.tts.set_voice_mode("xtts", locked=False)
         self._sync_voice_hud()
 
-        # e. Speak the confirmation in XTTS.
+        # f. Speak the confirmation in XTTS.
         reply = "Back. Missed me?"
+        self._speak_voice_transition_line(reply, gen)
+        if user_text:
+            self._log_chat_exchange(user_text, reply, source)
+        self._start_followup(gen)
+
+    def _voice_switch_to_ellie_voice(
+        self, gen: int, *, user_text: str = "", source: str = "voice"
+    ) -> None:
+        # a. Flush/cancel the current TTS sentence queue.
+        try:
+            self.tts.stop()
+        except Exception:  # noqa: BLE001
+            log.debug("TTS stop failed before Ellie voice switch", exc_info=True)
+
+        current_mode = self.tts.voice_mode
+        previous_mode = (
+            current_mode
+            if current_mode in {"edge", "xtts"}
+            else getattr(self.tts, "_ellie_previous_mode", "xtts")
+        )
+        if previous_mode not in {"edge", "xtts"}:
+            previous_mode = "xtts"
+
+        # b. Speak the transition line in the current voice before unloading it.
+        self._speak_voice_transition_line("Give me a sec, I'm bringing up my own voice.", gen)
+        if self._shutdown.is_set():
+            return
+
+        # c. Free the previous GPU voice before loading GPT-SoVITS.
+        self.hud.set_status("Loading", "Loading Ellie voice...")
+        vram_before = self.tts.get_vram_mib()
+        try:
+            self.tts.unload_xtts()
+        except Exception:  # noqa: BLE001
+            log.exception("VOICE_SWITCH failed to unload XTTS before Ellie voice")
+        try:
+            loaded = self.tts.load_ellie_voice_and_wait(
+                timeout=float(config.ELLIE_VOICE_READY_TIMEOUT_SECONDS)
+            )
+        except Exception:  # noqa: BLE001
+            log.exception("VOICE_SWITCH failed while loading Ellie voice")
+            loaded = False
+        vram_after = self.tts.get_vram_mib()
+        log.info(
+            "VOICE_SWITCH ellie_voice load %s (VRAM %.0f -> %.0f MiB).",
+            "ready" if loaded else "failed",
+            vram_before,
+            vram_after,
+        )
+        if not loaded:
+            reason = getattr(self.tts, "ellie_voice_error", None) or "unknown error"
+            log.error("VOICE_SWITCH ellie_voice failed: %s; falling back.", reason)
+            if current_mode == "ellie_voice":
+                # A retry from a previously failed Ellie selection must restore
+                # the prior voice so the failure reply can actually be spoken.
+                self.tts.set_voice_mode(previous_mode, locked=previous_mode == "edge")
+            if not self._shutdown.is_set() and gen == self._current_gen():
+                fallback_label = "XTTS" if previous_mode == "xtts" else "Edge"
+                reply = f"I couldn't load my own voice. Staying on {fallback_label}."
+                self._sync_voice_hud()
+                self._speak_voice_transition_line(reply, gen)
+                if user_text:
+                    self._log_chat_exchange(user_text, reply, source)
+                self._sync_voice_hud()
+                self._start_followup(gen)
+            return
+
+        # d. Lock in the native Ellie voice until an explicit switch or restart.
+        self.tts.set_voice_mode("ellie_voice", locked=True)
+        self._sync_voice_hud()
+
+        # e. Speak the confirmation in Ellie's own voice.
+        reply = "There. This is my own voice now."
         self._speak_voice_transition_line(reply, gen)
         if user_text:
             self._log_chat_exchange(user_text, reply, source)
@@ -2373,7 +2479,14 @@ class EllieAssistant:
             return
 
         alias, remainder = parse_wake_alias(text)
-        if alias is not None:
+        # Manual voice switches can look like wake aliases ("ellie voice").
+        # Keep those intact for the shared switch check below instead of
+        # stripping "ellie" and sending the bare remainder to the brain.
+        raw_voice_switch = (
+            model_control.parse_voice_switch_command(text) is not None
+            or model_control.parse_voice_command(text) is not None
+        )
+        if alias is not None and not raw_voice_switch:
             log.info(
                 "WAKE_ALIAS_MATCH (source=utterance, alias=%r, remainder=%r).",
                 alias,

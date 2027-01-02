@@ -305,6 +305,7 @@ _VOICE_XTTS_COMMANDS = frozenset(
         "switch to x tts",
         "switch to your real voice",
         "use xtts",
+        "use xtts voice",
         "use x tts",
         "use your real voice",
         "use real voice",
@@ -325,20 +326,50 @@ _VOICE_XTTS_COMMANDS = frozenset(
         "wake up",
     }
 )
+_VOICE_ELLIE_COMMANDS = frozenset(
+    {
+        "switch to ellie voice",
+        "use ellie voice",
+        "go to ellie voice",
+        "ellie voice",
+        "switch to your own voice",
+        "use your own voice",
+        "go to your own voice",
+        "your own voice",
+        "own voice",
+        "talk in your own voice",
+        "speak in your own voice",
+        "switch to gpt sovits",
+        "use gpt sovits",
+        "gpt sovits",
+        "switch to native voice",
+        "use native voice",
+        "native voice",
+    }
+)
 _VOICE_FUZZY_THRESHOLD = 0.80
 
 
 def _normalize_voice_switch_text(text: str) -> str:
     cleaned = _VOICE_ENTITY_TAG_RE.sub(" ", text or "")
     cleaned = cleaned.replace("\u2019", "'").replace("\u2018", "'").strip()
-    cleaned = _WAKE_PREFIX_RE.sub("", cleaned).strip()
-    previous = None
-    while previous != cleaned:
-        previous = cleaned
-        cleaned = _FILLER_RE.sub("", cleaned).strip()
-    cleaned = re.sub(r"[^\w\s]+", " ", cleaned.lower())
-    cleaned = " ".join(cleaned.split())
-    cleaned = re.sub(r"\s+please$", "", cleaned).strip()
+    # A bare "ellie voice" (optionally with "please") is itself a voice alias,
+    # but it also looks like the wake prefix "Ellie ...". Normalize the whole
+    # utterance first and keep it intact when it is an exact alias.
+    bare = re.sub(r"[^\w\s]+", " ", cleaned.lower())
+    bare = " ".join(bare.split())
+    bare = re.sub(r"\s+please$", "", bare).strip()
+    if bare in _VOICE_ELLIE_COMMANDS:
+        cleaned = bare
+    else:
+        cleaned = _WAKE_PREFIX_RE.sub("", cleaned).strip()
+        previous = None
+        while previous != cleaned:
+            previous = cleaned
+            cleaned = _FILLER_RE.sub("", cleaned).strip()
+        cleaned = re.sub(r"[^\w\s]+", " ", cleaned.lower())
+        cleaned = " ".join(cleaned.split())
+        cleaned = re.sub(r"\s+please$", "", cleaned).strip()
     for pattern, replacement in _VOICE_PHONETIC_REPLACEMENTS:
         cleaned = pattern.sub(replacement, cleaned)
     return " ".join(cleaned.split())
@@ -358,7 +389,7 @@ def _voice_fuzzy_score(query: str, alias: str) -> float:
 
 
 def parse_voice_switch_command(text: str) -> str | None:
-    """Return 'edge' or 'xtts' for an explicit manual voice switch, else None."""
+    """Return 'edge', 'xtts' or 'ellie_voice' for an explicit manual voice switch, else None."""
     cleaned = _normalize_voice_switch_text(text)
     if not cleaned:
         return None
@@ -366,6 +397,8 @@ def parse_voice_switch_command(text: str) -> str | None:
         return "edge"
     if cleaned in _VOICE_XTTS_COMMANDS:
         return "xtts"
+    if cleaned in _VOICE_ELLIE_COMMANDS:
+        return "ellie_voice"
 
     best_mode: str | None = None
     best_score = 0.0
@@ -373,6 +406,7 @@ def parse_voice_switch_command(text: str) -> str | None:
     for mode, aliases in (
         ("edge", _VOICE_EDGE_COMMANDS),
         ("xtts", _VOICE_XTTS_COMMANDS),
+        ("ellie_voice", _VOICE_ELLIE_COMMANDS),
     ):
         score = max((_voice_fuzzy_score(cleaned, alias) for alias in aliases), default=0.0)
         if score > best_score:
