@@ -54,7 +54,18 @@ ellie_art_collection.json.tmp
 # Runtime debug output and training checkpoints
 debug_clips/
 debug_verify/
+memory/
+data/
 debug/
 logs/
+bin/
+obj/
+EllieGUI.Tests/bin/
+EllieGUI.Tests/obj/
+.env.*
+!.env.example
+*.local
+*backup-codes*.txt
+**/__pycache__/
 *.ckpt
 training/**/checkpoints/
