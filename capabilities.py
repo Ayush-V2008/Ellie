@@ -103,7 +103,7 @@ def _probe(utterance: str, gate_on: bool) -> local_commands.CommandResult:
 _LOCAL_PROBES: tuple[tuple[str, str, str], ...] = (
     ("timer_set", "set a timer", "set timer for 5 minutes"),
     ("timer_cancel", "cancel timer", "cancel timer"),
-    ("timer_remaining", "time left on timer", "how much time left"),
+    ("timer_remaining", "timer remaining", "how much time left"),
     ("time", "time", "what time is it"),
     ("day", "day", "what day is it"),
     ("date", "date", "what is the date"),
@@ -289,7 +289,7 @@ def _parser_capabilities(gates: dict[str, Gate]) -> list[Capability]:
             caps.append(
                 Capability(
                     "close_content",
-                    "close content/art window",
+                    "close art window",
                     "close your art",
                     action="close_content",
                 )
