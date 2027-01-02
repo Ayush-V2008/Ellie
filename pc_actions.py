@@ -300,6 +300,18 @@ def parse_engine_search(text: str) -> tuple[str, str] | None:
     return None
 
 
+_PLAIN_SEARCH_RE = re.compile(r"^search\s+(?:for\s+)?(.+)$", re.IGNORECASE)
+
+
+def parse_plain_search(text: str) -> str | None:
+    """Return the query for a plain ``search <query>`` (default engine)."""
+    match = _PLAIN_SEARCH_RE.match((text or "").strip().strip(" .!?"))
+    if not match:
+        return None
+    query = match.group(1).strip().strip(" .,!?:;\"'")
+    return query or None
+
+
 def parse_mouse_click(text: str) -> str | None:
     match = _MOUSE_CLICK_RE.match((text or "").strip().strip(" .!?"))
     if not match:

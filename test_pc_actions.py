@@ -212,7 +212,7 @@ class Tier1GateOffTests(PCActionBase):
         for phrase, action in (
             ("delete notes.txt", "delete"),
             ("kill notepad", "kill_app"),
-            ("shut down the pc", "shutdown_pc"),
+            ("hibernate pc", "hibernate_pc"),
         ):
             with self.subTest(phrase=phrase):
                 with self.assertLogs(level="WARNING") as logs:
@@ -225,9 +225,9 @@ class Tier1GateOffTests(PCActionBase):
 
     def test_blocked_action_logs_action_entry(self):
         with self.assertLogs("pc_actions", level="INFO") as logs:
-            self.handler.handle("shut down the pc")
+            self.handler.handle("hibernate pc")
         self.assertTrue(
-            any("ACTION name=shutdown_pc" in line and "result=blocked" in line for line in logs.output),
+            any("ACTION name=hibernate_pc" in line and "result=blocked" in line for line in logs.output),
             logs.output,
         )
 

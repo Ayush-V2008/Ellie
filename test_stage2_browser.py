@@ -15,8 +15,9 @@ class BrowserControlTests(unittest.TestCase):
         }
         for engine, url in expected.items():
             with self.subTest(engine=engine):
-                with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
-                    msg, ok = browser_control.search_site("hello world", engine=engine)
+                with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "google"}):
+                    with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+                        msg, ok = browser_control.search_site("hello world", engine=engine)
                 self.assertTrue(ok)
                 open_fn.assert_called_once_with(url, new=2)
                 self.assertIn("Searching", msg)
@@ -39,6 +40,30 @@ class BrowserControlTests(unittest.TestCase):
         self.assertTrue(ok)
         open_fn.assert_called_once_with("https://duckduckgo.com/?q=hello+world", new=2)
         self.assertIn("DuckDuckGo", msg)
+
+    def test_default_and_browser_aliases_honor_env_and_fallback_when_unset(self):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "brave"}):
+            for engine in ("default", "browser"):
+                with self.subTest(engine=engine):
+                    with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+                        _msg, ok = browser_control.search_site("hello world", engine=engine)
+                    self.assertTrue(ok)
+                    open_fn.assert_called_once_with(
+                        "https://search.brave.com/search?q=hello+world", new=2
+                    )
+        with patch.dict("os.environ", {}, clear=False):
+            import os
+
+            os.environ.pop("ELLIE_DEFAULT_SEARCH_ENGINE", None)
+            url, error = browser_control.build_search_url("hello world", "default")
+        self.assertEqual(error, "")
+        self.assertEqual(url, "https://www.google.com/search?q=hello+world")
+
+    def test_unknown_env_engine_falls_back_to_google(self):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "bing"}):
+            url, error = browser_control.build_search_url("hello world", "default")
+        self.assertEqual(error, "")
+        self.assertEqual(url, "https://www.google.com/search?q=hello+world")
 
     def test_launch_browser_rejects_non_http(self):
         with patch.object(browser_control.webbrowser, "open") as open_fn:

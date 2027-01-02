@@ -44,7 +44,12 @@ from audio import AudioListener
 from gemini_client import GeminiChat, GeminiError, GeminiNotConfiguredError
 from hud import HUD
 from local_chat import OllamaChat, OllamaError
-from local_commands import CommandResult, LocalCommandHandler, guard_llm_action_reply
+from local_commands import (
+    CommandResult,
+    LocalCommandHandler,
+    guard_llm_action_reply,
+    strip_internal_reply_notes,
+)
 import mood_art
 import mood_engine
 from mood_art import classify_mood, is_praise_for_art
@@ -2597,7 +2602,9 @@ class EllieAssistant:
             self.hud.set_status("Executing", "Running local command...")
             result: CommandResult = self.command_handler.handle(text, source=source)
             if result.handled:
-                reply = " ".join((result.message or "Done.").split())
+                reply = " ".join(
+                    strip_internal_reply_notes(result.message or "Done.").split()
+                )
                 if gen != self._current_gen() or self._shutdown.is_set():
                     return
                 if result.action:

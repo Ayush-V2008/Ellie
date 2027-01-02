@@ -193,6 +193,30 @@ class Stage2SafeActionTests(Stage2IntegrationBase):
         fn.assert_called_once_with("google", "whatsapp")
         self.assertEqual(result.action, "search_google")
 
+    def test_plain_search_uses_env_default_engine(self):
+        for engine, expected_url in (
+            ("brave", "https://search.brave.com/search?q=whatsapp"),
+            ("duckduckgo", "https://duckduckgo.com/?q=whatsapp"),
+            ("google", "https://www.google.com/search?q=whatsapp"),
+        ):
+            with self.subTest(engine=engine):
+                with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": engine}):
+                    with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+                        result = self.handler.handle("search whatsapp")
+                self.assertTrue(result.success)
+                self.assertEqual(result.action, "search_google")
+                open_fn.assert_called_once_with(expected_url, new=2)
+
+    def test_explicit_engine_search_ignores_env_default(self):
+        with patch.dict("os.environ", {"ELLIE_DEFAULT_SEARCH_ENGINE": "brave"}):
+            with patch.object(browser_control.webbrowser, "open", return_value=True) as open_fn:
+                result = self.handler.handle("search whatsapp on google")
+        self.assertTrue(result.success)
+        self.assertEqual(result.action, "search_engine")
+        open_fn.assert_called_once_with(
+            "https://www.google.com/search?q=whatsapp", new=2
+        )
+
 
 class Stage2ConfirmActionTests(Stage2IntegrationBase):
     def setUp(self):

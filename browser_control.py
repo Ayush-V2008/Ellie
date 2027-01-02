@@ -13,6 +13,8 @@ import re
 import webbrowser
 from urllib.parse import quote_plus, urlparse
 
+import config  # noqa: F401  (loads .env defaults such as ELLIE_DEFAULT_SEARCH_ENGINE)
+
 log = logging.getLogger(__name__)
 
 MAX_QUERY_LENGTH = 300

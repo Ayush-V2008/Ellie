@@ -93,9 +93,7 @@ class ControlGateTests(PCControlBase):
         cases = [
             ("delete notes.txt", "delete", "_delete_target"),
             ("kill brave", "kill_app", "_kill_app"),
-            ("lock the pc", "lock_pc", "_lock_pc"),
-            ("shut down the pc", "shutdown_pc", "_shutdown_pc"),
-            ("restart the pc", "restart_pc", "_restart_pc"),
+            ("hibernate pc", "hibernate_pc", "_sleep_pc"),
         ]
         for phrase, action, attr in cases:
             with self.subTest(phrase=phrase):
@@ -110,6 +108,42 @@ class ControlGateTests(PCControlBase):
                     any(f"CONTROL_BLOCKED action={action}" in line for line in logs.output),
                     logs.output,
                 )
+
+    def test_power_actions_work_gate_off_with_exact_confirm(self):
+        control_state.set_enabled(False, "test")
+        cases = [
+            ("shut down the pc", "shutdown_pc", "_shutdown_pc", "confirm shutdown"),
+            ("restart the pc", "restart_pc", "_restart_pc", "confirm restart"),
+            ("lock the pc", "lock_pc", "_lock_pc", "confirm lock"),
+            ("sleep pc", "sleep_pc", "_sleep_pc", "confirm sleep"),
+        ]
+        for phrase, action, attr, confirm in cases:
+            with self.subTest(action=action):
+                control_state.set_enabled(False, "test")
+                with patch.object(self.handler, attr, return_value=("ok", True)) as fn:
+                    first = self.handler.handle(phrase)
+                    self.assertFalse(control_state.is_enabled())
+                    self.assertEqual(first.action, f"{action}_confirm")
+                    self.assertIn(confirm, first.message.lower())
+                    fn.assert_not_called()
+
+                    rejected = self.handler.handle("yes")
+                    self.assertEqual(rejected.action, f"{action}_confirm")
+                    self.assertIn(confirm, rejected.message.lower())
+                    fn.assert_not_called()
+
+                    done = self.handler.handle(confirm)
+                    fn.assert_called_once()
+                    self.assertEqual(done.action, action)
+                    self.assertTrue(done.success)
+
+    def test_unrelated_dangerous_action_stays_blocked_gate_off(self):
+        control_state.set_enabled(False, "test")
+        with patch.object(self.handler, "_kill_candidates") as candidates:
+            result = self.handler.handle("kill notepad")
+        candidates.assert_not_called()
+        self.assertFalse(result.success)
+        self.assertEqual(result.message, CONTROL_BLOCKED_REPLY)
 
     def test_actions_allowed_when_on(self):
         self.enable()
@@ -203,15 +237,12 @@ class DangerousConfirmTests(PCControlBase):
         self.assertEqual(result.action, "delete")
 
     def test_turning_control_off_after_prompt_blocks_confirmed_action(self):
-        self.handler.handle("shut down the pc")
-        self.handler.handle("stop control")
-        self.handler.handle("yes")
-        with patch.object(self.handler, "_shutdown_pc") as action:
-            blocked = self.handler.handle("shut down the pc")
-            follow = self.handler.handle("yes")
+        self.handler.handle("hibernate pc")
+        control_state.set_enabled(False, "test")
+        with patch.object(self.handler, "_sleep_pc") as action:
+            blocked = self.handler.handle("confirm hibernate")
         action.assert_not_called()
         self.assertEqual(blocked.message, CONTROL_BLOCKED_REPLY)
-        self.assertFalse(follow.action == "shutdown_pc")
 
     def test_confirmed_action_blocked_if_control_switched_off_externally(self):
         self.handler.handle("delete notes.txt")

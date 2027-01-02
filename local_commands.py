@@ -205,6 +205,15 @@ CONTROL_BLOCKED_REPLY = (
     "Easy there, Ayush. PC control is off right now, so my hands are tied. "
     "Say 'take control' if you want me in the driver's seat."
 )
+_INTERNAL_REPLY_NOTE_RE = re.compile(
+    r"\s*Process match used the exact-name heuristic \(no AppID mapping\)\.\s*",
+    re.IGNORECASE,
+)
+
+
+def strip_internal_reply_notes(message: str) -> str:
+    """Remove internal diagnostics from a user-facing reply (logs keep them)."""
+    return _INTERNAL_REPLY_NOTE_RE.sub(" ", str(message or "")).strip()
 
 _ACTION_REQUEST_RE = re.compile(
     r"^(?:"
@@ -806,7 +815,11 @@ class LocalCommandHandler:
         if matched is not None:
             capability, payload = matched
             target = pc_capabilities.target_for(payload)
-            if capability.tier != pc_capabilities.SAFE and not self._control_enabled():
+            if (
+                capability.tier != pc_capabilities.SAFE
+                and not pc_capabilities.gate_exempt(capability.key)
+                and not self._control_enabled()
+            ):
                 self._log_action_event(
                     raw, capability.key, capability.tier, "blocked", target=target
                 )
@@ -1034,14 +1047,18 @@ class LocalCommandHandler:
         source: str,
     ) -> CommandResult:
         target = pc_capabilities.target_for(payload)
-        if capability.tier != pc_capabilities.SAFE and not self._control_enabled():
+        if (
+            capability.tier != pc_capabilities.SAFE
+            and not pc_capabilities.gate_exempt(capability.key)
+            and not self._control_enabled()
+        ):
             self._log_action_event(
                 phrase, capability.key, capability.tier, "blocked", target=target
             )
             return self._blocked(capability.key)
         try:
             func = self._resolve_capability_handler(capability.handler)
-            message, success = func(*payload)
+            raw_message, success = func(*payload)
         except Exception as exc:  # local commands must never crash Ellie
             detail = self._short_error(exc)
             self._log_action_event(
@@ -1060,9 +1077,14 @@ class LocalCommandHandler:
             capability.tier,
             result,
             target=target,
-            detail=str(message or "")[:300],
+            detail=str(raw_message or "")[:300],
         )
-        return CommandResult(True, message, bool(success), capability.key)
+        return CommandResult(
+            True,
+            strip_internal_reply_notes(raw_message),
+            bool(success),
+            capability.key,
+        )
 
 
     def _confirm_pending_kill(
@@ -1960,6 +1982,10 @@ class LocalCommandHandler:
         if engine == "youtube":
             url = "https://www.youtube.com/results?search_query=" + quote_plus(query)
             label = "YouTube"
+        elif self._is_plain_default_search():
+            import browser_control
+
+            return browser_control.search_site(query, "default")
         else:
             url = "https://www.google.com/search?q=" + quote_plus(query)
             label = "Google"
@@ -1967,6 +1993,15 @@ class LocalCommandHandler:
         if not opened:
             return f"I couldn't open a browser to search {label}.", False
         return f"Searching {label} for {query}.", True
+
+    def _is_plain_default_search(self) -> bool:
+        """True when the current utterance is a plain ``search <query>``."""
+        import pc_actions
+
+        raw = self._raw_transcript
+        if pc_actions.parse_plain_search(raw) is None:
+            return False
+        return pc_actions.parse_engine_search(raw) is None
 
     # ------------------------------------------------------- open / close parse
     @staticmethod

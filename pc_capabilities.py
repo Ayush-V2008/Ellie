@@ -27,6 +27,16 @@ SAFE = "safe"
 CONFIRM = "confirm"
 DANGEROUS = "dangerous"
 
+# Power actions always require their explicit confirmation phrase, but they do
+# not depend on the PC Control gate being ON.
+POWER_GATE_EXEMPT_KEYS = frozenset(
+    {"shutdown_pc", "restart_pc", "lock_pc", "sleep_pc"}
+)
+
+
+def gate_exempt(key: str) -> bool:
+    return key in POWER_GATE_EXEMPT_KEYS
+
 GENERIC_YES = frozenset(
     {"yes", "yeah", "yep", "sure", "confirm", "do it", "yes please", "ok", "okay"}
 )
@@ -304,9 +314,11 @@ REGISTRY: tuple[ActionCapability, ...] = (
                      "", ("switch to notepad", "alt tab"), _switch),
     ActionCapability("battery", "battery status", SAFE, "_battery_status",
                      "", ("battery status",), _battery),
-    ActionCapability("lock_pc", "lock PC", CONFIRM, "_lock_pc",
-                     "Lock the PC now? Say yes to confirm or no to cancel.",
-                     ("lock pc",), _lock, cancel_text="Okay, lock cancelled."),
+    ActionCapability("lock_pc", "lock PC", DANGEROUS, "_lock_pc",
+                     "Lock the PC now? Say 'confirm lock' to proceed, or no to cancel.",
+                     ("lock pc",), _lock,
+                     confirm_phrases=("confirm lock", "yes lock", "lock confirmed"),
+                     cancel_text="Okay, lock cancelled."),
     ActionCapability("shutdown_pc", "shut down PC", DANGEROUS, "_shutdown_pc",
                      "Shut down the PC now? Say 'confirm shutdown' to proceed, or no to cancel.",
                      ("shut down the pc",), _shutdown,

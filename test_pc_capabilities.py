@@ -181,12 +181,29 @@ class RegistryFlowTests(CapabilityBase):
 
     def test_gate_off_blocks_and_logs_blocked(self):
         control_state.set_enabled(False, "ui")
-        with patch.object(self.handler, "_shutdown_pc") as fn:
-            result = self.handler.handle("shut down the pc")
+        with patch.object(self.handler, "_sleep_pc") as fn:
+            result = self.handler.handle("hibernate pc")
         fn.assert_not_called()
         self.assertEqual(result.message, local_commands.CONTROL_BLOCKED_REPLY)
         self.assertEqual(self.entries()[-1]["result"], "blocked")
-        self.assertEqual(self.entries()[-1]["action"], "shutdown_pc")
+        self.assertEqual(self.entries()[-1]["action"], "hibernate_pc")
+
+    def test_power_action_runs_gate_off_after_exact_confirm(self):
+        control_state.set_enabled(False, "ui")
+        with patch.object(self.handler, "_shutdown_pc", return_value=("Shutting down.", True)) as fn:
+            first = self.handler.handle("shut down the pc")
+            fn.assert_not_called()
+            rejected = self.handler.handle("yes")
+            fn.assert_not_called()
+            done = self.handler.handle("confirm shutdown")
+        self.assertEqual(first.action, "shutdown_pc_confirm")
+        self.assertEqual(rejected.action, "shutdown_pc_confirm")
+        self.assertEqual(done.action, "shutdown_pc")
+        fn.assert_called_once()
+        self.assertEqual(
+            [e["result"] for e in self.entries()[-3:]],
+            ["confirm_prompt", "confirm_rejected", "ok"],
+        )
 
     def test_typed_and_voice_sources_reach_same_registry_path(self):
         with patch.object(self.handler, "_volume", return_value=("Volume up.", True)) as fn:
@@ -774,6 +791,32 @@ class AppIdProcessMappingTests(CapabilityBase):
         self.assertTrue(ok)
         self.assertIn("Opened Widget.", message)
         self.assertIn("heuristic", message.lower())
+
+    def test_open_reply_strips_heuristic_note_but_log_keeps_it(self):
+        raw_reply = (
+            "Opened Widget. Process match used the exact-name heuristic "
+            "(no AppID mapping)."
+        )
+        with patch.object(self.handler, "_open_app", return_value=(raw_reply, True)):
+            result = self.handler.handle("open widget")
+        self.assertTrue(result.success)
+        self.assertEqual(result.message, "Opened Widget.")
+        self.assertNotIn("heuristic", result.message.lower())
+        entry = self.entries()[-1]
+        self.assertEqual(entry["result"], "ok")
+        self.assertIn("exact-name heuristic", entry["detail"])
+
+    def test_open_failure_and_ambiguity_replies_unchanged(self):
+        for message in (
+            "I tried to open Widget, but no window appeared.",
+            "I found more than one running Widget. Say the full name.",
+        ):
+            with self.subTest(message=message):
+                with patch.object(self.handler, "_open_app", return_value=(message, False)):
+                    result = self.handler.handle("open widget")
+                self.assertFalse(result.success)
+                self.assertEqual(result.message, message)
+                self.assertEqual(self.entries()[-1]["result"], "failed")
 
 
 class FocusFallbackTests(CapabilityBase):

@@ -25,9 +25,12 @@ class CapabilityRegistryTests(unittest.TestCase):
         self.assertIsNone(caps["screenshot"].gate)
         self.assertIsNone(caps["scroll"].gate)
         self.assertIsNone(caps["switch_window"].gate)
-        self.assertEqual(caps["shutdown_pc"].gate, "pc_control")
+        # Power actions still confirm explicitly but are exempt from the gate.
+        for key in ("shutdown_pc", "restart_pc", "lock_pc", "sleep_pc"):
+            self.assertIsNone(caps[key].gate)
         self.assertEqual(caps["kill_app"].gate, "pc_control")
         self.assertEqual(caps["delete"].gate, "pc_control")
+        self.assertEqual(caps["hibernate_pc"].gate, "pc_control")
 
         # Ungated local tools.
         self.assertIsNone(caps["time"].gate)
