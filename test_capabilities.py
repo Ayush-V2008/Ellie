@@ -132,10 +132,11 @@ class CapabilityPromptTests(unittest.TestCase):
         self.assertIn(section, local)
         self.assertIn("CAPABILITIES", gemini)
         self.assertIn("Can-you X rules", gemini)
-        self.assertIn("no screen-awareness or capability-announcement preamble", gemini)
+        self.assertIn("Do not announce screen awareness", gemini)
+        self.assertIn("no capability-announcement preamble", gemini)
         self.assertIn("a screenshot was actually captured and attached in this turn", gemini)
         self.assertNotIn("watching you stare at the screen", gemini)
-        self.assertIn("no screen-awareness or capability-announcement preamble", local)
+        self.assertIn("no capability-announcement preamble", local)
 
 
 if __name__ == "__main__":
